@@ -127,8 +127,8 @@ full provisioning run is a separate acceptance check on a disposable machine.
 
 ### Migration verification
 
-Validated on Linux with Python 3.14, on `cndevboxgui` with Python 3.12 and
-Windows PowerShell 5.1/7.6, and on `MacBook-Pro` (arm64, macOS 26.6.2) with
+Validated on Linux with Python 3.14, on Windows with Python 3.12 and
+PowerShell 5.1/7.6, and on an arm64 Mac (macOS 26.6.2) with
 Homebrew Python 3.14.7. All three hosts passed their applicable shared tests,
 including isolated file/link operations. The Mac run passed 23 tests and skipped
 5 Windows-only tests. It also exercised native `defaults` and `PlistBuddy` on a

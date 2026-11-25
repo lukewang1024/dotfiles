@@ -13,12 +13,12 @@ hosts_file=${SSH_CONNECT_HOSTS_FILE:-"$xdg_config_home/ssh/hosts"}
 usage()
 {
   cat <<'EOF'
-usage: ssh-connect [--print | --check | --tmux | --workbench] [--no-reconnect] [-- SSH_OPTIONS...]
+usage: ssh-connect [--print | --check | --tmux | --workbench | --tunnel] [--no-reconnect] [-- SSH_OPTIONS...]
        ssh-connect hosts path
        ssh-connect hosts list
        ssh-connect hosts discover
        ssh-connect hosts edit [--discover]
-       ssh-connect connect HOST [--check | --tmux | --workbench] [--no-reconnect] [-- SSH_OPTIONS...]
+       ssh-connect connect HOST [--check | --tmux | --workbench | --tunnel] [--no-reconnect] [-- SSH_OPTIONS...]
 
 Pick an alias from the SSH host inventory and connect. `--workbench` uses the
 client-aware tmux-agent-workbench SSH transport so mobile completion and input
@@ -31,6 +31,9 @@ while waiting to retry immediately; Ctrl-C exits. SSH tmux sessions reset the
 automatic budget after authentication. Workbench connections reset it only
 after staying connected for at least 10 seconds. Normal detach/exit stops.
 Use --no-reconnect for a single attempt. Plain SSH and --check never retry.
+--tunnel runs a persistent forwarding connection, including without a terminal:
+retry delays grow from 1 second to a 30-second cap, with unattended ticket repair.
+Use ssh-tunnel for named background tunnels and immediate manual reconnection.
 Kerberos mappings: $XDG_CONFIG_HOME/ssh/kerberos, lines HOST PRINCIPAL [SESSION].
 Existing iSH user.conf is also supported. GSSAPI hosts require a matching
 TGT; an interactive kinit is requested when needed. --check never prompts and
@@ -165,209 +168,6 @@ choose_host()
   sed -n "${choice}p" "$choices_file"
 }
 
-restore_retry_terminal()
-{
-  stty "$retry_tty_state" 2>/dev/null || :
-}
-
-reset_connection_terminal_modes()
-{
-  [ -t 0 ] && [ -t 2 ] || return 0
-  # A disconnected remote tmux may leave mouse tracking enabled in our pane.
-  printf '\033[?1000l\033[?1002l\033[?1003l\033[?1006l\033[?1015l' >&2
-}
-
-cleanup_retry_session()
-{
-  restore_retry_terminal
-  [ -z "$retry_error_log" ] || rm -f "$retry_error_log"
-  [ -z "$retry_debug_log" ] || rm -f "$retry_debug_log"
-  if [ -n "$retry_ssh_wrapper_dir" ]; then
-    rm -f "$retry_ssh_wrapper_dir/ssh"
-    rmdir "$retry_ssh_wrapper_dir" 2>/dev/null || :
-  fi
-}
-
-invoke_connection_attempt()
-{
-  if [ -n "$retry_ssh_wrapper_dir" ]; then
-    PATH="$retry_ssh_wrapper_dir:$PATH" \
-      SSH_CONNECT_REAL_SSH="$retry_ssh_bin" \
-      SSH_CONNECT_DEBUG_LOG="$retry_debug_log" \
-      "$@"
-  else
-    "$@"
-  fi
-}
-
-run_connection_attempt()
-{
-  [ -z "$retry_debug_log" ] || : >"$retry_debug_log"
-  connection_attempt_started_at=''
-  if [ -n "$retry_debug_log" ] && [ "$attach_workbench" -eq 1 ]; then
-    connection_attempt_started_at=$(date +%s)
-  fi
-  if [ -n "$retry_error_log" ]; then
-    : >"$retry_error_log"
-    if invoke_connection_attempt "$@" 2>"$retry_error_log"; then
-      connection_status=0
-    else
-      connection_status=$?
-    fi
-    reset_connection_terminal_modes
-    if [ -s "$retry_error_log" ]; then
-      printf 'ssh-connect: workbench diagnostics:\n' >&2
-      sed 's/^/  /' "$retry_error_log" >&2
-    fi
-  elif invoke_connection_attempt "$@"; then
-    reset_connection_terminal_modes
-    connection_status=0
-  else
-    connection_status=$?
-    reset_connection_terminal_modes
-  fi
-
-  # For SSH tmux, authentication indicates a usable session. Workbench can
-  # authenticate SSH and then fail immediately inside the remote stream
-  # command, so only reset its retry budget after the attempt stayed alive for
-  # at least 10 seconds.
-  if [ -n "$retry_debug_log" ] &&
-     grep -E 'Authenticated to |mux_client_request_session: master session id:' \
-       "$retry_debug_log" >/dev/null 2>&1; then
-    if [ "$attach_workbench" -ne 1 ]; then
-      retry_count=0
-      retry_delay=1
-    else
-      connection_attempt_ended_at=$(date +%s)
-      if [ "$((connection_attempt_ended_at - connection_attempt_started_at))" -ge 10 ]; then
-        retry_count=0
-        retry_delay=1
-      fi
-    fi
-  fi
-  return "$connection_status"
-}
-
-wait_for_retry_input()
-{
-  if [ "$1" -eq 0 ]; then
-    # No timer in manual mode: leave an ordinary line prompt, with Ctrl-C.
-    stty icanon echo isig icrnl -igncr -inlcr intr '^C' || return 1
-    if IFS= read -r _retry_line; then
-      restore_retry_terminal
-      return 0
-    fi
-    restore_retry_terminal
-    return 1
-  fi
-
-  # POSIX read has no timeout option. VMIN=0/VTIME=10 makes dd's one-byte
-  # read wake on a key or after one second, without a background timer.
-  stty -icanon -echo isig icrnl -igncr -inlcr intr '^C' min 0 time 10 || return 1
-  while [ "$(date +%s)" -lt "$1" ]; do
-    # The trailing dot preserves a newline through command substitution.
-    retry_key=$(dd bs=1 count=1 2>/dev/null && printf '.') || {
-      restore_retry_terminal
-      return 1
-    }
-    case $retry_key in
-      '
-.') break ;;
-    esac
-  done
-  restore_retry_terminal
-}
-
-wait_to_reconnect()
-{
-  if [ "$retry_count" -lt 5 ]; then
-    retry_wait=$retry_delay
-    printf 'ssh-connect: %s disconnected (exit %s); retry %s/5 in %ss. Press Enter to retry now; Ctrl-C to exit.\n' \
-      "$host" "$connection_status" "$((retry_count + 1))" "$retry_wait" >&2
-    wait_for_retry_input "$(($(date +%s) + retry_wait))"
-    return $?
-  fi
-  printf 'ssh-connect: %s disconnected (exit %s); automatic reconnect limit reached (5/5 retries). Press Enter to retry; Ctrl-C to exit.\n' \
-    "$host" "$connection_status" >&2
-  wait_for_retry_input 0
-}
-
-connect_session()
-{
-  retry_error_log=''
-  retry_debug_log=''
-  retry_ssh_wrapper_dir=''
-  retry_ssh_bin=''
-  if [ "$reconnect" -eq 0 ] || [ ! -t 0 ]; then
-    if run_connection_attempt "$@"; then
-      return 0
-    else
-      connection_status=$?
-    fi
-    return "$connection_status"
-  fi
-
-  retry_tty_state=$(stty -g) || return 1
-  trap 'cleanup_retry_session' EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 143' TERM
-
-  retry_debug_log=$(mktemp "${TMPDIR:-/tmp}/ssh-connect.debug.XXXXXX") || return 1
-  if [ "$attach_workbench" -eq 1 ]; then
-    retry_ssh_bin=$(command -v ssh) || return 127
-    case $retry_ssh_bin in
-      /*) ;;
-      *)
-        retry_ssh_bin=$(cd "$(dirname "$retry_ssh_bin")" && pwd)/$(basename "$retry_ssh_bin") || return 127
-        ;;
-    esac
-    retry_ssh_wrapper_dir=$(mktemp -d "${TMPDIR:-/tmp}/ssh-connect-bin.XXXXXX") || return 1
-    cat >"$retry_ssh_wrapper_dir/ssh" <<'EOF'
-#!/bin/sh
-exec "$SSH_CONNECT_REAL_SSH" -vvv -E "$SSH_CONNECT_DEBUG_LOG" "$@"
-EOF
-    chmod 700 "$retry_ssh_wrapper_dir/ssh"
-    retry_error_log=$(mktemp "${TMPDIR:-/tmp}/ssh-connect.XXXXXX" 2>/dev/null) || retry_error_log=''
-  fi
-  retry_delay=1
-  retry_count=0
-  while :; do
-    if run_connection_attempt "$@"; then
-      return 0
-    else
-      connection_status=$?
-    fi
-    # Workbench collapses errors to 1; OpenSSH reports SSH failures as 255.
-    # Other exit codes, including interrupted commands, stop the retry loop.
-    case "$attach_workbench:$connection_status" in
-      1:1|*:255) ;;
-      *) return "$connection_status" ;;
-    esac
-    while :; do
-      wait_to_reconnect || return "$connection_status"
-      # A long outage can outlive the TGT. Recheck it after waiting, with the
-      # normal terminal settings restored before a possible kinit prompt.
-      if [ "$kerberos_enabled" = 1 ]; then
-        require_tgt
-      fi
-      retry_manual=1
-      if [ "$retry_count" -lt 5 ]; then
-        retry_count=$((retry_count + 1))
-        retry_delay=$((retry_delay * 2))
-        retry_manual=0
-      fi
-      printf '\033[2J\033[H' >&2
-      if [ "$retry_manual" -eq 1 ]; then
-        printf '%s\n' 'ssh-connect: reconnecting (manual)...' >&2
-      else
-        printf 'ssh-connect: reconnecting (%s/5)...\n' "$retry_count" >&2
-      fi
-      break
-    done
-  done
-}
-
 if [ "${1:-}" = hosts ]; then
   shift
   case ${1:-} in
@@ -412,6 +212,7 @@ print_only=0
 check_only=0
 attach_tmux=0
 attach_workbench=0
+attach_tunnel=0
 reconnect=1
 while [ "$#" -gt 0 ]; do
   case $1 in
@@ -419,6 +220,7 @@ while [ "$#" -gt 0 ]; do
     --print) print_only=1; shift ;;
     --tmux) attach_tmux=1; shift ;;
     --workbench) attach_workbench=1; shift ;;
+    --tunnel) attach_tunnel=1; shift ;;
     --no-reconnect) reconnect=0; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; break ;;
@@ -426,8 +228,8 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-[ "$((attach_tmux + attach_workbench + check_only + print_only))" -le 1 ] || {
-  printf '%s\n' 'ssh-connect: --print, --check, --tmux and --workbench are mutually exclusive' >&2
+[ "$((attach_tmux + attach_workbench + attach_tunnel + check_only + print_only))" -le 1 ] || {
+  printf '%s\n' 'ssh-connect: --print, --check, --tmux, --workbench and --tunnel are mutually exclusive' >&2
   exit 2
 }
 
@@ -465,6 +267,8 @@ done
 script_dir=$(CDPATH='' cd -- "$(dirname "$script_path")" && pwd)
 # shellcheck source=util/shell/ssh-kerberos.sh
 . "$script_dir/ssh-kerberos.sh"
+# shellcheck source=util/shell/ssh-reconnect.sh
+. "$script_dir/ssh-reconnect.sh"
 route_host=$host
 workbench_route=0
 if [ "$attach_workbench" -eq 1 ] && [ -f "$xdg_config_home/tmux-agent-workbench/remote-routes.json" ]; then
@@ -498,8 +302,8 @@ if [ "$attach_workbench" -eq 1 ]; then
 fi
 
 if [ "$kerberos_enabled" = 1 ]; then
-  require_tgt
-  if [ "$check_only" = 1 ]; then
+  if [ "$attach_tunnel" -eq 0 ]; then require_tgt; fi
+  if [ "$check_only" = 1 ] || [ "$attach_tunnel" -eq 1 ]; then
     HOST_KEY_POLICY=yes
   else
     HOST_KEY_POLICY=ask
@@ -524,6 +328,14 @@ connect_ssh() {
 
 if [ "$check_only" = 1 ]; then
   connect_ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$@" "$host" whoami
+elif [ "$attach_tunnel" -eq 1 ]; then
+  unattended_refresh=1
+  ssh_alive_interval=5
+  connect_session connect_ssh -N -T -o BatchMode=yes -o ConnectTimeout=10 \
+    -o TCPKeepAlive=no -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes -o ForkAfterAuthentication=no \
+    -o ControlMaster=no -o ControlPath=none -o ControlPersist=no \
+    -o StrictHostKeyChecking=yes "$@" "$host"
 elif [ "$attach_tmux" -eq 1 ]; then
   if [ "$reconnect" -eq 1 ] && [ -t 0 ]; then
     # Detect a dead transport promptly instead of waiting on the OS TCP timer.

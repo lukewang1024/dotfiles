@@ -89,7 +89,7 @@ def ish_client_setup(c):
         c.link(c.repo / 'util/ish/python3', c.bin / 'python3')
     if (c.data / 'dotfiles/ish-compat/libncurses-compat.so').is_file():
         c.link(c.repo / 'util/ish/zsh', c.bin / 'zsh')
-    for name in ('ssh-connect', 'ssh-setup', 'ssh-pair'):
+    for name in ('ssh-connect', 'ssh-tunnel', 'ssh-setup', 'ssh-pair'):
         c.link(c.repo / 'util/shell' / name, c.bin / name)
     c.link(c.repo / 'util/kerberos/kinit-auto-login', c.bin / 'kinit-auto-login')
     # Retire only our former link; never delete a user's same-named command.

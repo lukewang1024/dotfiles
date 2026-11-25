@@ -135,6 +135,9 @@ def connection_status():
     counter.write_text(str(attempt + 1))
     with (h/'attempt-times').open('a') as out:
         out.write(json.dumps([name, clock()])+'\\n')
+    hold = int(os.environ.get('TEST_HOLD_AT', '0'))
+    if hold and attempt + 1 >= hold:
+        while True: signal.pause()
     durations = os.environ.get(prefix + '_DURATIONS', '').split(',')
     if attempt < len(durations) and durations[attempt]:
         (h/'clock').write_text(str(clock() + int(durations[attempt])))
@@ -162,6 +165,8 @@ elif name == 'kinit':
 elif name == 'ssh':
     if '-G' in args: print(os.environ['TEST_POLICY'] if args[-1] != 'ordinary' else 'gssapiauthentication no')
     else:
+        if '-E' in args and os.environ.get('TEST_SSH_AUTHENTICATED'):
+            pathlib.Path(args[args.index('-E')+1]).write_text('Authenticated to devbox\\n')
         print('testuser')
         sys.exit(connection_status())
 elif name in ('tmux-agent-workbench', 'tmux-agent-workbench-core'):
@@ -177,11 +182,14 @@ elif name == 'date':
 elif name == 'dd':
     (h/'clock').write_text(str(clock() + 1))
     if os.environ.get('TEST_EXPIRE_TICKET'): (h/'ticket').write_text('expired')
+elif name == 'sleep':
+    (h/'clock').write_text(str(clock() + int(args[0])))
+    if os.environ.get('TEST_EXPIRE_TICKET'): (h/'ticket').write_text('expired')
 elif name == 'fzf':
     print(sys.stdin.readline().strip())
 ''')
         helper.chmod(0o755)
-        for name in ('kinit', 'klist', 'ssh', 'fzf', 'tmux-agent-workbench', 'date', 'dd'):
+        for name in ('kinit', 'klist', 'ssh', 'fzf', 'tmux-agent-workbench', 'date', 'dd', 'sleep'):
             (self.bin / name).symlink_to(helper)
         managed_core = self.data / 'tmux-agent-workbench/bin/tmux-agent-workbench-core'
         managed_core.parent.mkdir(parents=True)
@@ -227,6 +235,85 @@ elif name == 'fzf':
     def use_real_retry_input(self):
         (self.bin / 'dd').unlink()
         (self.bin / 'date').unlink()
+
+    @contextlib.contextmanager
+    def headless_tunnel(self, host='devbox'):
+        with (self.home / 'background-output').open('w') as output:
+            process = subprocess.Popen(['sh', str(SCRIPT), 'connect', host, '--tunnel'],
+                                       env=self.env, stdin=subprocess.DEVNULL,
+                                       stdout=output, stderr=output, start_new_session=True)
+            try:
+                yield process
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGTERM)
+                process.wait(timeout=5)
+
+    def await_condition(self, predicate):
+        deadline = time.monotonic() + 10
+        while not predicate():
+            if time.monotonic() >= deadline:
+                self.fail((self.home / 'background-output').read_text())
+            time.sleep(.02)
+
+    def test_headless_tunnel_keeps_retrying_with_capped_backoff(self):
+        self.env.update(TEST_SSH_RC='255', TEST_HOLD_AT='8', TEST_SSH_AUTHENTICATED='1')
+        with self.headless_tunnel() as process:
+            self.await_condition(lambda: len(self.connection_times('ssh')) >= 8)
+            self.assertIsNone(process.poll())
+            self.assertEqual(self.connection_times('ssh'), [1000, 1001, 1003, 1007, 1015, 1031, 1061, 1091])
+            for call in self.ssh_connections():
+                for option in ('BatchMode=yes', 'ServerAliveInterval=5', 'ControlPath=none',
+                               'ExitOnForwardFailure=yes', 'StrictHostKeyChecking=yes', '-N', '-T'):
+                    self.assertIn(option, call[1])
+
+    def test_tunnel_retries_clean_exit_and_resets_only_after_stable_connection(self):
+        self.env.update(TEST_SSH_SEQUENCE='0,255,255', TEST_SSH_DURATIONS='0,10,0',
+                        TEST_HOLD_AT='4', TEST_SSH_AUTHENTICATED='1')
+        with self.headless_tunnel('ordinary'):
+            self.await_condition(lambda: len(self.connection_times('ssh')) >= 4)
+            self.assertEqual(self.connection_times('ssh'), [1000, 1001, 1012, 1014])
+            self.assertFalse(self.calls('klist') or self.calls('kinit'))
+
+    def test_headless_tunnel_recovers_credentials_after_outage_without_prompt(self):
+        helper = self.bin / 'kinit-auto-login'
+        helper.write_text('#!/bin/sh\nprintf %s testuser@ISH.TEST > "$TEST_HOME/ticket"\n')
+        helper.chmod(0o755)
+        self.env.update(TEST_SSH_RC='255', TEST_HOLD_AT='2', TEST_EXPIRE_TICKET='1')
+        with self.headless_tunnel():
+            self.await_condition(lambda: len(self.connection_times('ssh')) >= 2)
+            self.assertEqual(self.state.read_text(), 'testuser@ISH.TEST')
+            self.assertFalse(self.calls('kinit'))
+
+    def test_headless_refresh_failure_keeps_retrying_and_rechecks_identity(self):
+        helper = self.bin / 'kinit-auto-login'
+        helper.write_text('''#!/bin/sh
+count=0
+[ ! -f "$TEST_HOME/refresh-count" ] || count=$(cat "$TEST_HOME/refresh-count")
+count=$((count + 1))
+printf '%s' "$count" > "$TEST_HOME/refresh-count"
+if [ "$count" -lt 3 ]; then
+  printf '%s' wrong@ISH.TEST > "$TEST_HOME/ticket"
+else
+  printf '%s' testuser@ISH.TEST > "$TEST_HOME/ticket"
+fi
+''')
+        helper.chmod(0o755)
+        self.state.unlink()
+        self.env['TEST_HOLD_AT'] = '1'
+        with self.headless_tunnel() as process:
+            self.await_condition(lambda: len(self.connection_times('ssh')) >= 1)
+            self.assertIsNone(process.poll())
+            self.assertEqual((self.home / 'refresh-count').read_text(), '3')
+            self.assertEqual(self.connection_times('ssh'), [1003])
+            self.assertFalse(self.calls('kinit'))
+            self.assertIn('Cannot refresh', (self.home / 'background-output').read_text())
+
+    def test_tunnel_no_reconnect_still_performs_only_one_attempt(self):
+        self.env['TEST_SSH_RC'] = '255'
+        self.run_connect('connect', 'devbox', '--tunnel', '--no-reconnect', success=False)
+        self.assertEqual(len(self.ssh_connections()), 1)
+        self.assertFalse(self.calls('sleep'))
 
     def test_ordinary_ssh_unchanged_and_no_kerberos_commands(self):
         self.run_connect('connect', 'ordinary')

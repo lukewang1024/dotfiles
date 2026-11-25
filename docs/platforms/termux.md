@@ -139,8 +139,9 @@ ssh-connect --workbench --no-reconnect # 只连接一次，不自动重连
 刷新：先调用已有的 `kinit-auto-login renew --principal ...`（复用 keytab/keychain），
 再尝试同一身份的 `kinit -R`；仍失败才提示输入密码执行 `kinit`。每一步都再次校验
 身份和 TGT，成功后继续原来的 SSH/tmux/workbench 连接。密码只输入给 kinit，
-不写入参数、配置或环境变量。非交互环境
-直接报错；`hosts` 和 `--print` 不会取票。使用 Termux 现有 `krb5.conf` 和凭证缓存，
+不写入参数、配置或环境变量。普通非交互连接
+直接报错；后台 `--tunnel` 会尝试无密码刷新，失败后继续退避重试。`hosts` 和
+`--print` 不会取票。使用 Termux 现有 `krb5.conf` 和凭证缓存，
 不会改成 iSH 的路径。首次连接仍须通过可信渠道核对主机指纹。
 
 交互式 `--tmux` 和 `--workbench` 遇到连接错误会重连同一主机。首次断线后，
@@ -156,7 +157,7 @@ SSH 认证成功后若连接再次断开，重试次数和退避间隔会重置�
 等待时按 Ctrl-C 退出；终端输入设置会恢复。已经建立的连接不会被重试次数上限
 中断。远端 tmux 中的进程继续运行；workbench 会沿用当前终端身份恢复
 工作位置，并重建通知通道。正常退出或 detach 结束连接，`--no-reconnect` 可禁用。
-普通 SSH、`--check` 和非交互调用不会自动重连。workbench 将各种连接/协议错误
+普通 SSH、`--check` 和非交互 `--tmux`/`--workbench` 不会自动重连。workbench 将各种连接/协议错误
 统一返回为 1，因此配置或远端程序错误也可能进入重试；检查错误信息，按 Ctrl-C
 后修复配置。
 
@@ -169,6 +170,20 @@ workbench 自己启动 SSH，需要在上面的 Host 配置中设置这些参数
 这是连接和重连时按需取票，不是后台续票服务。自动刷新失败时才需要输入密码；
 已建立的 SSH 不会因为本地 TGT 到期而由本脚本主动重连。Termux 切网实机验收
 仍需在设备上完成。
+
+Widget 的端口转发使用通用 `ssh-tunnel`，与上述连接共享 Kerberos 和重连模块。
+例如：
+
+```sh
+ssh-tunnel ensure demo-web --host demo-host --local-port 8080 \
+  --http-url http://localhost:8080/ --retry-now
+```
+
+后台按 1、2、4、8、16、30 秒（之后保持 30 秒）持续重试；再点快捷方式可跳过
+等待，连通后再打开设备上的 PWA。
+以上主机别名和端口均为占位示例。`ssh-tunnel reconnect demo-web` 立即重连，
+`ssh-tunnel stop demo-web` 停止。
+完整参数、状态和前后台策略见[共享 SSH 连接与隧道](../ssh.md)。
 
 ## Follow Android light/dark mode
 
