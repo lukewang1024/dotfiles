@@ -1,5 +1,5 @@
 #!/bin/sh
-# kinit-auto-login — keep the ByteDance intranet Kerberos ticket auto-renewed, so
+# kinit-auto-login — keep a configured Kerberos ticket auto-renewed, so
 # you never have to run kinit by hand again.
 #
 # Keeps the ticket alive at the source so expiry never happens. Picks the best
@@ -11,11 +11,11 @@
 #            supervisor prefers systemd --user (oneshot service + timer: start on
 #            boot, survive logout, self-heal); it only falls back to nohup+rc hook
 #            when no user manager is reachable. Generating the keytab MUST query
-#            the KDC's salt dynamically (BYTEDANCE.COM uses REALM+local, non-empty)
+#            the KDC's salt dynamically (its format depends on the realm)
 #            and the kvno (which rotates), or preauth fails; verify with kinit -kt.
 #
 # Usage:
-#   kinit-auto-login install [--principal name@BYTEDANCE.COM]  # install + start auto-renew
+#   kinit-auto-login install [--principal name@EXAMPLE.COM]  # install + start auto-renew
 #   kinit-auto-login renew                                     # renew once now (called by LaunchAgent/daemon)
 #   kinit-auto-login status                                    # show renew status + klist
 #   kinit-auto-login uninstall                                 # remove auto-renew
@@ -23,10 +23,6 @@
 #   kinit-auto-login gen-keytab                                # (Linux) regenerate the keytab only
 #   kinit-auto-login _run                                      # (Linux, internal) daemon loop
 #
-# Ported from ccm-harness scripts/kinit-auto-login.sh (telemetry removed, rebranded
-# to a dotfiles-owned namespace); the keytab salt/kvno probing edge cases originate
-# from anygen-inventor skills/ag-persistent-git-auth (archived).
-
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -63,7 +59,6 @@ esac
 # selection the user configured independently.
 LEGACY_MACOS_CCACHE="FILE:${XDG_STATE_HOME:-$HOME/.local/state}/kinit-auto-login/krb5cc"
 
-REALM_DEFAULT="BYTEDANCE.COM"
 # Tickets usually last 10~24h; renewing every 6h leaves ample slack (a renewal
 # missed while macOS was asleep is made up once on wake).
 INTERVAL_DEFAULT=21600
@@ -78,8 +73,8 @@ SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 SYSTEMD_UNIT="kinit-auto-login"          # → .service + .timer
 
 # rc autostart hook, only needed for the nohup fallback (used only when systemd
-# --user is not detected). Written into the login shell's rc — ByteDance devboxes
-# default to zsh, so hardcoding .bashrc would not take effect. The hook body is
+# --user is not detected). Written into the login shell's rc; hardcoding .bashrc
+# would not take effect for another login shell. The hook body is
 # POSIX syntax, portable across zsh/bash.
 case "$(basename "${SHELL:-/bin/bash}")" in
   zsh)  RC_FILE="${ZDOTDIR:-$HOME}/.zshrc" ;;  # when zsh sets ZDOTDIR, .zshrc lives there, not $HOME
@@ -113,7 +108,7 @@ write_template() {
   fi
   cat >"$ENV_FILE" <<TEMPLATE
 # kinit auto-login config
-KRB_PRINCIPAL=your.name@${REALM_DEFAULT}
+KRB_PRINCIPAL=your.name@EXAMPLE.COM
 # Ignored on macOS (password lives in the login keychain); on Linux it is filled in
 # automatically by gen-keytab.
 KEYTAB_PATH=
@@ -163,13 +158,16 @@ resolve_principal() {
     p="$(klist 2>/dev/null | sed -n 's/^.*[Pp]rincipal:[[:space:]]*//p' | head -1)"
   fi
   if [ -z "$p" ]; then
-    echo "Cannot determine the Kerberos principal. Pass --principal name@${REALM_DEFAULT}," >&2
+    echo "Cannot determine the Kerberos principal. Pass --principal name@EXAMPLE.COM," >&2
     echo "or run '$(basename "$SELF") write-env-template' first and fill in KRB_PRINCIPAL." >&2
     return 1
   fi
   case "$p" in
-    *@*) : ;;
-    *) p="${p}@${REALM_DEFAULT}" ;;  # bare username: append the default realm
+    ?*@?*) : ;;
+    *)
+      echo "Use a full Kerberos principal, including its realm (for example name@EXAMPLE.COM)." >&2
+      return 1
+      ;;
   esac
   printf '%s\n' "$p"
 }
@@ -330,9 +328,8 @@ linux_keytab_path() {
   fi
 }
 
-# Query salt + kvno dynamically, then generate and verify the keytab (BYTEDANCE.COM
-# salt is non-empty and the kvno rotates; a hardcoded -k 1 / empty salt is guaranteed
-# to fail preauth). Ported from anygen gen-keytab-linux.py.
+# Query salt + kvno dynamically, then generate and verify the keytab. The salt
+# depends on the realm and the kvno can rotate; hardcoded values can fail preauth.
 linux_gen_keytab() {
   principal="$(resolve_principal)" || return 1
   keytab="$(linux_keytab_path "$principal")"

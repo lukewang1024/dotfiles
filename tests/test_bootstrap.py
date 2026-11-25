@@ -61,10 +61,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(PACKAGES, {k: v['arrays'] for k, v in legacy.items() if v['arrays']})
         # Keep the legacy inventory assertion while allowing new optional helpers.
         links = {k: [entry for entry in entries
-                     if entry[0] not in ('$util_dir/shell/ssh-setup', '$util_dir/shell/ssh-pair')]
+                     if entry[0] not in ('$util_dir/shell/ssh-setup', '$util_dir/shell/ssh-pair',
+                                         '$util_dir/shell/ssh-tunnel')]
                  for k, entries in LINKS.items()}
         self.assertEqual(links, {k: v['links'] for k, v in legacy.items() if v['links']})
-        for helper in ('ssh-setup', 'ssh-pair'):
+        for helper in ('ssh-setup', 'ssh-pair', 'ssh-tunnel'):
             self.assertTrue(any([f'$util_dir/shell/{helper}', f'$bin_dir/{helper}'] in entries
                                 for entries in LINKS.values()))
 
@@ -248,6 +249,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual((conf / 'krb5.conf').read_text(), '# administrator profile\n')
         self.assertEqual((conf / 'user.conf').read_text(), 'KRB5_REALM=LOCAL.TEST\n')
         self.assertTrue((c.bin / 'ssh-connect').is_symlink())
+        self.assertTrue((c.bin / 'ssh-tunnel').is_symlink())
         self.assertEqual((c.bin / 'kinit-auto-login').resolve(), ROOT / 'util/kerberos/kinit-auto-login')
         self.assertFalse((c.bin / 'ish-connect').is_symlink())
 

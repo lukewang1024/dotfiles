@@ -85,6 +85,31 @@ class KinitAutoLoginTests(unittest.TestCase):
             self.env['KRB5_CONFIG'], self.env['KRB5CCNAME'],
             '-kt', str(self.keytab), 'chosen@ISH.TEST'])
 
+    def test_template_uses_a_documentation_domain_and_preserves_local_configuration(self):
+        result = self.run_helper('write-env-template')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.config / 'kinit-auto-login/kinit.env'
+        self.assertIn('KRB_PRINCIPAL=your.name@EXAMPLE.COM\n', config.read_text())
+        config.write_text('KRB_PRINCIPAL=chosen@EXAMPLE.TEST\n')
+        result = self.run_helper('write-env-template')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(), 'KRB_PRINCIPAL=chosen@EXAMPLE.TEST\n')
+
+    def test_bare_principal_never_silently_selects_an_organization_realm(self):
+        for principal in ('tester', '@EXAMPLE.TEST', 'tester@'):
+            with self.subTest(principal=principal):
+                result = self.run_helper('renew', '--principal', principal)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('full Kerberos principal', result.stderr)
+                self.assertFalse(self.calls.exists())
+
+    def test_unconfigured_principal_error_uses_only_a_placeholder(self):
+        (self.config / 'ish-kerberos/user.conf').unlink()
+        result = self.run_helper('renew')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--principal name@EXAMPLE.COM', result.stderr)
+        self.assertFalse(self.calls.exists())
+
     def test_install_is_idempotent_and_keeps_repository_zshrc_untouched(self):
         shared = self.root / 'shared.zshrc'
         shared.write_text('# tracked shell configuration\n')

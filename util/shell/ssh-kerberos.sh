@@ -85,7 +85,7 @@ require_tgt() {
         command -v "$cmd" >/dev/null 2>&1 || die "Missing $cmd; run ./init core."
     done
     if tgt_valid; then return; fi
-    if [ "$check_only" = 1 ] || [ ! -t 0 ]; then
+    if [ "$check_only" = 1 ] || { [ ! -t 0 ] && [ "${unattended_refresh:-0}" != 1 ]; }; then
         die 'TGT missing, expired, invalid or principal mismatch; run ssh-connect interactively to obtain the configured ticket.'
     fi
     # Reuse the device's configured keytab/keychain repair before prompting.
@@ -97,6 +97,9 @@ require_tgt() {
     cached_principal=$(klist 2>/dev/null | sed -n 's/^.*[Pp]rincipal:[[:space:]]*//p' | head -1)
     if [ "$cached_principal" = "$KRB5_PRINCIPAL" ]; then
         if kinit -R && tgt_valid; then return; fi
+    fi
+    if [ ! -t 0 ]; then
+        die 'Cannot refresh the configured TGT unattended; run ssh-connect interactively to obtain it.'
     fi
     printf '%s\n' 'A matching TGT is required. kinit will prompt directly; no password is saved.' >&2
     kinit "$KRB5_PRINCIPAL" || die 'kinit failed; check realm, KDC, clock and VPN.'

@@ -127,6 +127,8 @@ Platform-specific prerequisites, side effects, and verification:
 - [iSH on iPad: shell setup, Kerberos and GSSAPI SSH](docs/platforms/ish.md)
 - [Windows setup](docs/platforms/windows.md)
 
+Shared client commands: [SSH connections, Kerberos recovery and background tunnels](docs/ssh.md).
+
 Large Rime fonts, dictionaries and language models use Git LFS. A normal clone
 keeps pointers by default; desktop Rime setup fetches and verifies the resources.
 iSH and Termux skip these resources and do not require git-lfs.

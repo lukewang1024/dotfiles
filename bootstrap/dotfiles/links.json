@@ -595,6 +595,10 @@
       "$bin_dir/ssh-connect"
     ],
     [
+      "$util_dir/shell/ssh-tunnel",
+      "$bin_dir/ssh-tunnel"
+    ],
+    [
       "$util_dir/spark/pyspark-jupyter",
       "$bin_dir/pyspark-jupyter"
     ],
