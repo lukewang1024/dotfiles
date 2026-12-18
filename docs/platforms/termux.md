@@ -285,3 +285,27 @@ light/dark profile colors, Kitty uses its native `*-theme.auto.conf` files, and
 Alacritty uses the macOS `appearance-daemon` / `dark-notify` callback to rewrite
 its imported theme. These switches do not themselves refresh cached agent UI
 colors. The shared supervisor handles that subsequent step.
+
+
+## Optional PWA tunnel shortcut
+
+From the updated dotfiles checkout, run:
+
+```sh
+./init termux pwa-tunnel
+```
+
+Enter an SSH host or alias that already works on this phone, the local port
+(default 7080), and the service address and port as seen by the SSH host
+(default loopback and the same port). The installer saves the settings under
+`$XDG_CONFIG_HOME/ssh-tunnel/launchers/` (default `~/.config`) and creates a
+`pwa-tunnel-<port>` shortcut for Termux:Widget. Keep SSH host mappings and
+credentials in the phone's SSH configuration.
+
+Tap the shortcut to connect. On first use, open the localhost URL in Chrome
+and use **Install app**. Subsequent taps find the installed Chrome WebAPK by
+that URL and open it once the tunnel is ready. If multiple WebAPKs match,
+the shortcut asks once which to open. Keep using the same local URL
+for an existing PWA. On devices that restrict background launches, allow
+Termux to open windows in the background. Core and all setup leave this
+shortcut opt-in.
