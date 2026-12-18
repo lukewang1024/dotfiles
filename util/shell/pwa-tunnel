@@ -1,0 +1,13 @@
+#!/bin/sh
+# Resolve our source directory so the command also works through an installed link.
+set -eu
+script_path=$0
+while [ -L "$script_path" ]; do
+  script_target=$(readlink "$script_path")
+  case $script_target in
+    /*) script_path=$script_target ;;
+    *) script_path=$(dirname "$script_path")/$script_target ;;
+  esac
+done
+script_dir=$(CDPATH='' cd -- "$(dirname "$script_path")" && pwd)
+exec python3 -B "$script_dir/pwa-tunnel.py" "$@"

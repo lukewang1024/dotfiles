@@ -1,0 +1,207 @@
+"""Configure and open a PWA through a local SSH tunnel."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+NAME_PATTERN = r'[A-Za-z0-9_][A-Za-z0-9_-]{0,63}'
+
+
+def port(prompt, default):
+    value = int(input(f'{prompt} [{default}]: ').strip() or default)
+    if 1 <= value <= 65535:
+        return value
+    raise ValueError('端口必须在 1–65535 之间')
+
+
+def write_private(path, content, mode):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.close()
+            temporary.chmod(mode)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def config_root():
+    return Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'ssh-tunnel' / 'launchers'
+
+
+def profile_path(value):
+    if re.fullmatch(NAME_PATTERN, value):
+        return config_root() / f'{value}.json'
+    if Path(value).suffix == '.json':
+        return Path(value).expanduser()
+    raise argparse.ArgumentTypeError('請指定已配置的隧道名稱或 JSON 檔案')
+
+
+def termux():
+    return bool(sys.platform == 'android' or os.environ.get('TERMUX_VERSION') or
+                os.environ.get('PREFIX') == '/data/data/com.termux/files/usr')
+
+
+def desktop_app(value):
+    app = Path(value).expanduser().resolve()
+    if sys.platform == 'darwin':
+        if app.suffix != '.app' or not app.is_dir():
+            raise ValueError('請輸入已安裝的 PWA .app 路徑')
+    elif app.suffix != '.desktop' or not app.is_file():
+        raise ValueError('請輸入已安裝的 PWA .desktop 路徑')
+    return app
+
+
+def install(name):
+    if not shutil.which('ssh'):
+        raise RuntimeError('請先安裝 OpenSSH 客戶端')
+    ssh_host = input('SSH 主机或 ~/.ssh/config 中的别名: ').strip()
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', ssh_host):
+        raise ValueError('请输入有效的 SSH 主机名或别名')
+    local_port = port('本機端口', 7080)
+    remote_host = input('SSH 主机侧的服务地址 [127.0.0.1]: ').strip() or '127.0.0.1'
+    if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', remote_host):
+        raise ValueError('请输入远端服务的主机名或 IPv4 地址')
+    remote_port = port('远端服务端口', local_port)
+
+    name = name or f'pwa-tunnel-{local_port}'
+    profile = profile_path(name)
+    settings = dict(ssh_host=ssh_host, local_port=local_port, remote_host=remote_host, remote_port=remote_port)
+    android = termux()
+    if android:
+        shortcut, shortcut_text = widget(name, profile)
+    else:
+        command = 'open' if sys.platform == 'darwin' else 'gio launch'
+        value = input(f'已安裝的 PWA 路徑（{command} 可開啟，留空用瀏覽器）: ').strip()
+        if value:
+            settings['app'] = str(desktop_app(value))
+    write_private(profile, json.dumps(settings, indent=2) + '\n', 0o600)
+    if android:
+        write_private(shortcut, shortcut_text, 0o700)
+        print(f'已安裝 Termux:Widget 捷徑 {name}。首次使用請在 Chrome 安裝該 PWA。')
+    print(f'啟動隧道及 PWA：pwa-tunnel open {name}')
+
+
+def widget(name, profile):
+    shortcut = Path.home() / '.shortcuts' / name
+    entry = Path(__file__).resolve().parents[1] / 'termux' / 'pwa-tunnel.py'
+    command = shlex.join((sys.executable, str(entry), 'open', str(profile)))
+    shell = Path(sys.executable).parent / 'sh'
+    bin_dir = shlex.quote(str(shell.parent))
+    shortcut_text = f'#!{shell}\nexport PATH={bin_dir}:$PATH\nexec {command}\n'
+    if shortcut.is_symlink() or (shortcut.exists() and shortcut.read_text() != shortcut_text):
+        raise RuntimeError(f'已有不同的快捷方式：{shortcut}')
+    return shortcut, shortcut_text
+
+
+def open_android_pwa(url, selection):
+    user = os.environ.get('TERMUX__USER_ID') or str(os.getuid() // 100000)
+    package_manager = ['cmd', 'package']
+    result = subprocess.run(
+        [*package_manager, 'query-activities', '--brief', '--user', user,
+         '-a', 'android.intent.action.VIEW', '-c', 'android.intent.category.BROWSABLE',
+         '-d', url], capture_output=True, text=True, check=True, timeout=10)
+    packages = set(re.findall(r'^\s*(org\.chromium\.webapk\.[A-Za-z0-9_.]+)/',
+                              result.stdout, re.MULTILINE))
+    if not packages:
+        subprocess.run(
+            ['termux-open-url', url], check=True, timeout=10)
+        print('首次使用请在 Chrome 中打开该地址并选择「安装应用」。')
+        return
+    package = selection.read_text().strip() if selection.is_file() else ''
+    if package not in packages:
+        candidates = sorted(packages)
+        if len(candidates) == 1:
+            package = candidates[0]
+        else:
+            print(f'多个已安装的 PWA 匹配 {url}。可在 Chrome 的 chrome://webapks 核对包名。')
+            for index, candidate in enumerate(candidates, 1):
+                print(f'{index}. {candidate}')
+            choice = int(input('选择要打开的 PWA（首次选择后会记住）: '))
+            if not 1 <= choice <= len(candidates):
+                raise ValueError('请选择列表中的编号')
+            package = candidates[choice - 1]
+            write_private(selection, package + '\n', 0o600)
+    result = subprocess.run(
+        [*package_manager, 'resolve-activity', '--brief', '--user', user,
+         '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER',
+         '-p', package], capture_output=True, text=True, check=True, timeout=10)
+    component = re.search(r'^\s*(' + re.escape(package) + r'/[\w.$]+)\s*$', result.stdout, re.MULTILINE)
+    if not component:
+        raise RuntimeError(f'无法找到 {package} 的启动入口')
+    result = subprocess.run(
+        ['am', 'start', '-W', '--user', user, '-a', 'android.intent.action.MAIN',
+         '-c', 'android.intent.category.LAUNCHER', '-n', component[1], '-f', '0x10000000'],
+        capture_output=True, text=True, timeout=25)
+    output = result.stdout + result.stderr
+    if result.returncode or re.search(r'error:|exception|denied|status: timeout', output, re.I):
+        raise RuntimeError('Android 启动 PWA 失败，请检查 Termux 的后台弹出界面权限。\n' + output)
+
+
+def open_desktop(url, app):
+    if app:
+        path = str(desktop_app(app))
+        command = ['open', path] if sys.platform == 'darwin' else ['gio', 'launch', path]
+    else:
+        command = ['open' if sys.platform == 'darwin' else 'xdg-open', url]
+    subprocess.run(command, check=True, timeout=25)
+
+
+def tunnel(*args):
+    helper = Path(__file__).with_name('ssh-tunnel.py')
+    return subprocess.run([sys.executable, '-B', str(helper), *args], timeout=40).returncode
+
+
+def launch(profile, no_open):
+    settings = json.loads(profile.read_text())
+    local_port = str(settings['local_port'])
+    url = f'http://localhost:{local_port}/'
+    status = tunnel(
+        'ensure', profile.stem, '--host', settings['ssh_host'], '--local-port', local_port,
+        '--remote-host', settings['remote_host'], '--remote-port', str(settings['remote_port']),
+        '--http-url', url, '--retry-now')
+    if status == 0 and not no_open:
+        if termux():
+            open_android_pwa(url, profile.with_suffix('.webapk'))
+        else:
+            open_desktop(url, settings.get('app'))
+    return status
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    setup = commands.add_parser('install')
+    setup.add_argument('name', nargs='?')
+    launch_parser = commands.add_parser('open')
+    launch_parser.add_argument('profile', type=profile_path)
+    launch_parser.add_argument('--no-open', action='store_true', help='Start the tunnel without opening the app')
+    for action in ('status', 'stop'):
+        commands.add_parser(action).add_argument('profile', type=profile_path)
+    args = parser.parse_args()
+    try:
+        if args.command == 'install':
+            if args.name and not re.fullmatch(NAME_PATTERN, args.name):
+                raise ValueError('隧道名稱須以英數字或底線開頭，最多 64 個字元，可包含連字號')
+            install(args.name)
+            return 0
+        if args.command == 'open':
+            return launch(args.profile, args.no_open)
+        return tunnel(args.command, args.profile.stem)
+    except (EOFError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f'PWA 隧道：{exc or "配置已取消"}', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

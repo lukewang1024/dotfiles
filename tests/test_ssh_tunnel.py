@@ -124,6 +124,19 @@ with Server(('127.0.0.1', port), Handler) as server:
         self.await_condition(lambda: MODULE.process_token(original) is None)
         self.await_condition(lambda: MODULE.process_token(self.attempts()[0]['pid']) is None)
 
+    def test_pwa_cli_starts_and_stops_a_headless_tunnel(self):
+        config = self.home / 'config/ssh-tunnel/launchers/workbench.json'
+        config.parent.mkdir(parents=True)
+        config.write_text(json.dumps(dict(ssh_host='devbox', local_port=self.port,
+                                          remote_host='127.0.0.1', remote_port=8000)))
+        command = ['sh', str(SCRIPT.with_name('pwa-tunnel'))]
+        for action in (['open', 'workbench', '--no-open'], ['status', 'workbench'], ['stop', 'workbench']):
+            subprocess.run([*command, *action], env=self.env, stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, check=True, timeout=12)
+        forward = f'127.0.0.1:{self.port}:127.0.0.1:8000'
+        self.assertIn(forward, self.attempts()[0]['args'])
+        self.assertFalse(self.status('workbench')['running'])
+
     def test_killed_ssh_child_reconnects_without_restarting_supervisor(self):
         self.run_tunnel('ensure', 'web', *self.profile, '--wait', '5')
         supervisor = self.status()['pid']

@@ -587,7 +587,7 @@ def termux_ssh_biometric_setup(c):
 def termux_pwa_tunnel_setup(c):
     if c.platform != 'termux':
         raise Failure('PWA tunnel setup requires Termux on Android')
-    c.command(sys.executable, c.repo / 'util/termux/pwa-tunnel.py', 'install', interactive=True)
+    c.task('pwa_tunnel_setup')
 
 
 @task()
