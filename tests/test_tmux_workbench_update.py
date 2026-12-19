@@ -31,11 +31,15 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.core.write_text('#!/bin/sh\nprintf "tmux-agent-workbench 2.0.0-beta.27\\n"\n')
         self.core.chmod(0o755)
         release_json = self.root / 'releases.json'
+        assets = [{'name': f'tmux-agent-workbench-{target}.tar.gz'} for target in (
+            'aarch64-linux-android', 'x86_64-linux-android', 'aarch64-apple-darwin',
+            'x86_64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-unknown-linux-musl',
+            'i586-unknown-linux-musl')]
         release_json.write_text(json.dumps([
             {'tag_name': 'v2.0.0-beta.28', 'draft': False,
-             'published_at': '2026-09-29T12:00:00Z', 'prerelease': True},
+             'published_at': '2026-09-29T12:00:00Z', 'prerelease': True, 'assets': assets},
             {'tag_name': 'v2.0.0-beta.27', 'draft': False,
-             'published_at': '2026-09-28T12:00:00Z', 'prerelease': False},
+             'published_at': '2026-09-28T12:00:00Z', 'prerelease': False, 'assets': assets},
         ]))
         release_archive = self.root / 'release.tar.gz'
         binary = b'#!/bin/sh\nprintf "tmux-agent-workbench 2.0.0-beta.28\\n"\n'
@@ -623,15 +627,85 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.git('-C', writer, 'commit', '-m', 'unreleased')
         self.git('-C', writer, 'push')
 
-        check = self.run_update('--check')
+        check = self.run_update('--check', '--from-source')
         self.assertIn('update will build from source', check.stdout)
-        update = self.run_update()
+        update = self.run_update('--from-source')
 
         self.assertIn('building the current main from source', update.stdout)
         self.assertEqual('v2\n', (self.repos['tmux-agent-workbench'] / 'version.txt').read_text())
         self.assertEqual('current-main\n', subprocess.check_output([self.core, '--build-marker'], text=True))
         self.assertEqual('0', (self.bin_dir / 'workbench-installed').read_text())
         self.assertEqual(1, self.git('-C', self.repos['tmux-agent-workbench'], 'worktree', 'list', '--porcelain').stdout.count('worktree '))
+
+    def test_default_skips_newer_release_without_a_package_for_this_platform(self):
+        metadata = Path(self.env['TEST_RELEASE_JSON'])
+        releases = json.loads(metadata.read_text())
+        releases.insert(0, {'tag_name': 'v2.0.0-beta.29', 'draft': False,
+                            'published_at': '2026-09-30T12:00:00Z', 'assets': []})
+        metadata.write_text(json.dumps(releases))
+        self.env['TEST_CARGO_FAIL'] = '1'
+
+        result = self.run_update('--check')
+
+        self.assertIn('v2.0.0-beta.28 published', result.stdout)
+        self.assertNotIn('v2.0.0-beta.29', result.stdout)
+
+    def test_glibc_linux_uses_gnu_release_when_musl_is_unavailable(self):
+        self.env.pop('TERMUX_VERSION', None)
+        self.env.pop('PREFIX', None)
+        self.env['TEST_CARGO_FAIL'] = '1'
+        for command, script in (
+            ('uname', 'case $1 in -m) echo x86_64;; -o) echo GNU/Linux;; *) echo Linux;; esac'),
+            ('getconf', 'echo "glibc 2.36"'),
+        ):
+            path = self.bin_dir / command
+            path.write_text(f'#!/bin/sh\n{script}\n')
+            path.chmod(0o755)
+        metadata = Path(self.env['TEST_RELEASE_JSON'])
+        releases = json.loads(metadata.read_text())
+        releases[0]['assets'] = [{'name': 'tmux-agent-workbench-x86_64-unknown-linux-gnu.tar.gz'}]
+        metadata.write_text(json.dumps(releases))
+        requests = self.root / 'requested-urls'
+        self.env['TEST_REQUEST_LOG'] = str(requests)
+
+        result = self.run_update()
+
+        self.assertIn('installed tmux-agent-workbench v2.0.0-beta.28', result.stdout)
+        self.assertIn('/v2.0.0-beta.28/tmux-agent-workbench-x86_64-unknown-linux-gnu.tar.gz', requests.read_text())
+        self.assertEqual('0', (self.bin_dir / 'workbench-installed').read_text())
+
+    def test_missing_release_package_preserves_checkout_and_core(self):
+        metadata = Path(self.env['TEST_RELEASE_JSON'])
+        releases = json.loads(metadata.read_text())
+        for release in releases:
+            release['assets'] = []
+        metadata.write_text(json.dumps(releases))
+        workbench = self.repos['tmux-agent-workbench']
+        (workbench / 'src/embedded.rs').write_text('// local changes\n')
+        previous_core = self.core.read_bytes()
+
+        result = subprocess.run(['/bin/sh', str(SCRIPT)], env=self.env, capture_output=True, text=True)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('current installation retained', result.stderr)
+        self.assertEqual('v1\n', (workbench / 'version.txt').read_text())
+        self.assertEqual('// local changes\n', (workbench / 'src/embedded.rs').read_text())
+        self.assertEqual(previous_core, self.core.read_bytes())
+
+    def test_default_preserves_local_core_edits_without_building(self):
+        workbench = self.repos['tmux-agent-workbench']
+        modified = workbench / 'src/embedded.rs'
+        modified.write_text('// local changes\n')
+        previous_core = self.core.read_bytes()
+        self.env['TEST_CARGO_FAIL'] = '1'
+
+        result = subprocess.run(['/bin/sh', str(SCRIPT)], env=self.env, capture_output=True, text=True)
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('local Workbench changes may affect the core; use --from-source', result.stderr)
+        self.assertEqual('v1\n', (workbench / 'version.txt').read_text())
+        self.assertEqual('// local changes\n', modified.read_text())
+        self.assertEqual(previous_core, self.core.read_bytes())
 
     def test_source_build_failure_preserves_the_installed_checkout_and_core(self):
         writer = self.root / 'tmux-agent-workbench-writer'
@@ -641,7 +715,7 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.git('-C', writer, 'push')
         self.env['TEST_CARGO_FAIL'] = '1'
 
-        update = subprocess.run(['/bin/sh', str(SCRIPT)], env=self.env,
+        update = subprocess.run(['/bin/sh', str(SCRIPT), '--from-source'], env=self.env,
                                 capture_output=True, text=True)
 
         self.assertNotEqual(0, update.returncode)
@@ -651,7 +725,7 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.assertIn('2.0.0-beta.27', subprocess.check_output([self.core, '--version'], text=True))
         self.assertEqual(1, self.git('-C', self.repos['tmux-agent-workbench'], 'worktree', 'list', '--porcelain').stdout.count('worktree '))
 
-    def test_post_release_tmux_entrypoint_and_test_changes_can_update_main(self):
+    def test_default_selects_release_tag_even_when_main_has_newer_changes(self):
         writer = self.root / 'tmux-agent-workbench-writer'
         (writer / 'workbench.tmux').write_text('# newer startup fix\n')
         (writer / 'tests/new-test.sh').write_text('#!/bin/sh\nexit 0\n')
@@ -659,14 +733,16 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.git('-C', writer, 'commit', '-m', 'fix tmux startup')
         self.git('-C', writer, 'push')
 
+        self.env['TEST_CARGO_FAIL'] = '1'
         check = self.run_update('--check')
-        self.assertNotIn('do not match in core inputs', check.stderr)
+        self.assertIn('v2.0.0-beta.28 published', check.stdout)
+        self.assertNotIn('build from source', check.stdout)
         update = self.run_update()
 
         workbench = self.repos['tmux-agent-workbench']
-        self.assertIn('compiled core inputs match the release', update.stdout)
-        self.assertEqual('# newer startup fix\n', (workbench / 'workbench.tmux').read_text())
-        self.assertEqual(self.git('-C', writer, 'rev-parse', 'HEAD').stdout,
+        self.assertIn('installed tmux-agent-workbench v2.0.0-beta.28', update.stdout)
+        self.assertFalse((workbench / 'tests/new-test.sh').exists())
+        self.assertEqual(self.git('-C', writer, 'rev-parse', 'v2.0.0-beta.28^{commit}').stdout,
                          self.git('-C', workbench, 'rev-parse', 'HEAD').stdout)
         self.assertIn('2.0.0-beta.28', subprocess.check_output([self.core, '--version'], text=True))
 
@@ -677,7 +753,7 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.git('-C', writer, 'commit', '-m', 'change embedded input')
         self.git('-C', writer, 'push')
 
-        update = self.run_update()
+        update = self.run_update('--from-source')
 
         self.assertIn('building the current main from source', update.stdout)
         self.assertEqual('v2\n', (self.repos['tmux-agent-workbench'] / 'version.txt').read_text())
@@ -687,7 +763,7 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         workbench = self.repos['tmux-agent-workbench']
         (workbench / 'src/embedded.rs').write_text('// local change\n')
 
-        update = self.run_update()
+        update = self.run_update('--from-source')
 
         self.assertIn('reapplied local changes affect core inputs; rebuilding', update.stdout)
         self.assertEqual('// local change\n', (workbench / 'src/embedded.rs').read_text())
@@ -703,7 +779,7 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.git('-C', writer, 'commit', '-m', 'simulate same-version stale core')
         self.git('-C', writer, 'push')
 
-        update = subprocess.run(['/bin/sh', str(SCRIPT)], env=self.env,
+        update = subprocess.run(['/bin/sh', str(SCRIPT), '--from-source'], env=self.env,
                                 capture_output=True, text=True)
 
         self.assertNotEqual(0, update.returncode)
