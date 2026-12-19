@@ -229,7 +229,9 @@ the recovery worktree and stash are retained. Ignored files remain in place; an
 ignored file that would be overwritten stops the update. By default, the updater
 installs the newest published Workbench package for the device (including
 prereleases) and uses the matching release tag for the checkout. If no suitable
-package is available, the current installation is kept. Pass `--from-source`
+package is available, the current installation is kept. A newer installed core
+also stays in place, as does a same-version core whose checkout is ahead of the
+release tag. Pass `--from-source`
 to build upstream `main` with Cargo, including reapplied changes that affect
 the core. The updater verifies the binary before advancing the checkout and
 restores that binary if the installer does not install a matching core.

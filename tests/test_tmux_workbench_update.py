@@ -725,6 +725,47 @@ class TmuxWorkbenchUpdateTests(unittest.TestCase):
         self.assertIn('2.0.0-beta.27', subprocess.check_output([self.core, '--version'], text=True))
         self.assertEqual(1, self.git('-C', self.repos['tmux-agent-workbench'], 'worktree', 'list', '--porcelain').stdout.count('worktree '))
 
+    def test_default_preserves_newer_installed_core_and_still_updates_dotfiles(self):
+        workbench = self.repos['tmux-agent-workbench']
+        old_head = self.git('-C', workbench, 'rev-parse', 'HEAD').stdout
+        # Numeric prerelease comparison matters: beta.100 is newer than beta.28.
+        payload = '#!/bin/sh\nprintf "tmux-agent-workbench 2.0.0-beta.100\\n"\n'
+        self.core.write_text(payload)
+        request_log = self.root / 'requested-urls'
+        self.env['TEST_REQUEST_LOG'] = str(request_log)
+
+        check = self.run_update('--check')
+        update = self.run_update()
+
+        for result in (check, update):
+            self.assertIn('keeping installed 2.0.0-beta.100 ahead of release v2.0.0-beta.28', result.stdout)
+        self.assertEqual(payload, self.core.read_text())
+        self.assertEqual(old_head, self.git('-C', workbench, 'rev-parse', 'HEAD').stdout)
+        self.assertNotIn('/releases/download/', request_log.read_text() if request_log.exists() else '')
+        self.assertFalse((self.bin_dir / 'workbench-installed').exists())
+        self.assertEqual('v2\n', (self.repos['dotfiles'] / 'version.txt').read_text())
+
+    def test_default_keeps_a_same_version_source_build_ahead_of_release_tag(self):
+        writer = self.root / 'tmux-agent-workbench-writer'
+        (writer / 'future.txt').write_text('unreleased core changes\n')
+        self.git('-C', writer, 'add', 'future.txt')
+        self.git('-C', writer, 'commit', '-m', 'post-release changes')
+        self.git('-C', writer, 'push')
+        self.run_update('--workbench-only', '--from-source')
+        workbench = self.repos['tmux-agent-workbench']
+        source_head = self.git('-C', workbench, 'rev-parse', 'HEAD').stdout
+        previous_core = self.core.read_bytes()
+        requests = self.root / 'requested-urls'
+        self.env['TEST_REQUEST_LOG'] = str(requests)
+
+        result = self.run_update('--workbench-only')
+
+        self.assertIn('keeping installed 2.0.0-beta.28 ahead of release v2.0.0-beta.28', result.stdout)
+        self.assertEqual(source_head, self.git('-C', workbench, 'rev-parse', 'HEAD').stdout)
+        self.assertEqual(previous_core, self.core.read_bytes())
+        self.assertNotIn('/releases/download/', requests.read_text() if requests.exists() else '')
+        self.assertEqual('v1\n', (self.repos['dotfiles'] / 'version.txt').read_text())
+
     def test_default_selects_release_tag_even_when_main_has_newer_changes(self):
         writer = self.root / 'tmux-agent-workbench-writer'
         (writer / 'workbench.tmux').write_text('# newer startup fix\n')
