@@ -59,9 +59,10 @@ workbench_core=$xdg_data_home/tmux-agent-workbench/bin/tmux-agent-workbench-core
 
 usage()
 {
-  printf '%s\n' 'usage: tmux-workbench-update [--check] [--workbench-only]'
+  printf '%s\n' 'usage: tmux-workbench-update [--check] [--workbench-only] [--from-source]'
   printf '%s\n' '  --check           fetch and report available updates without applying them'
   printf '%s\n' '  --workbench-only  update Workbench without changing the other checkouts'
+  printf '%s\n' '  --from-source     build Workbench from upstream main instead of using a published package'
 }
 
 die()
@@ -174,7 +175,7 @@ update_repo()
 report_repo()
 {
   repo=$1
-  upstream=$(git -C "$repo" rev-parse --abbrev-ref '@{upstream}')
+  upstream=${2:-$(git -C "$repo" rev-parse --abbrev-ref '@{upstream}')}
   counts=$(git -C "$repo" rev-list --left-right --count "HEAD...$upstream")
   ahead=$(printf '%s\n' "$counts" | awk '{print $1}')
   behind=$(printf '%s\n' "$counts" | awk '{print $2}')
@@ -223,52 +224,6 @@ inspect_workbench_checkout()
   else workbench_development_checkout=1; fi
 }
 
-workbench_release_compatible()
-{
-  release_commit=$1
-  main_commit=$2
-  git -C "$workbench_dir" merge-base --is-ancestor "$release_commit" "$main_commit" || return 1
-  # A post-release change to the tmux entrypoint or shell/Python test scripts
-  # does not change the compiled core. Other differences require a source
-  # build so the binary's inputs cannot silently diverge from main.
-  python3 - "$workbench_dir" "$release_commit" "$main_commit" <<'PY'
-from pathlib import PurePosixPath
-import subprocess
-import sys
-
-repo, release, main = sys.argv[1:]
-result = subprocess.run(['git', '-C', repo, 'diff', '--name-only', '-z', '--no-renames', release, main],
-                        stdout=subprocess.PIPE, check=True)
-for raw in result.stdout.split(b'\0'):
-    if not raw:
-        continue
-    name = raw.decode('utf-8', 'surrogateescape')
-    path = PurePosixPath(name)
-    if name != 'workbench.tmux' and not (name.startswith('tests/') and path.suffix in ('.py', '.sh')):
-        sys.exit(1)
-    # A test or entrypoint embedded into the binary is a core input too.
-    grep = subprocess.run(['git', '-C', repo, 'grep', '-F', '-q', '-e', path.name, main,
-                           '--', 'src', 'build.rs', 'Cargo.toml', '.cargo'],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if grep.returncode != 1:
-        sys.exit(1)
-PY
-}
-
-validate_workbench_release()
-{
-  workbench_upstream=$workbench_main_upstream
-  workbench_target=$(git -C "$workbench_dir" rev-parse "$workbench_upstream^{commit}")
-  workbench_tag_commit=$(git -C "$workbench_dir" rev-parse --verify "$workbench_release_tag^{commit}" 2>/dev/null || true)
-  workbench_core_mode=release
-  if [ -z "$workbench_tag_commit" ] || ! workbench_release_compatible "$workbench_tag_commit" "$workbench_target"; then
-    workbench_core_mode=source
-    printf '%s\n' 'tmux-agent-workbench: main differs from the published core; building the current main from source'
-  elif [ "$workbench_target" != "$workbench_tag_commit" ]; then
-    printf '%s\n' 'tmux-agent-workbench: main has post-release tmux/test changes; compiled core inputs match the release'
-  fi
-}
-
 report_workbench_repo()
 {
   if [ "$workbench_development_checkout" -eq 1 ]; then
@@ -277,7 +232,7 @@ report_workbench_repo()
       printf '%s\n' 'tmux-agent-workbench: warning: local changes' >&2
     fi
   else
-    report_repo "$workbench_dir"
+    report_repo "$workbench_dir" "$workbench_target"
   fi
 }
 
@@ -293,7 +248,7 @@ report_workbench_stashes()
 latest_workbench_release_tag()
 {
   command -v curl >/dev/null 2>&1 || die 'curl is required'
-  workbench_release_tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmux-workbench-release.XXXXXX")
+  release_target=$(workbench_release_target) || die 'no published Workbench package for this platform; use --from-source to build'
   # Reuse gh authentication instead of exhausting the shared anonymous API quota.
   # Keep the curl fallback for machines without gh or a usable GitHub login.
   if command -v gh >/dev/null 2>&1 &&
@@ -306,18 +261,27 @@ latest_workbench_release_tag()
       -o "$workbench_release_tmp/releases.json" ||
       die 'failed to list tmux-agent-workbench releases; if the GitHub API is rate-limited, authenticate with gh auth login'
   fi
-  workbench_release_tag=$(python3 -c '
+  release_choice=$(python3 -c '
 import json, re, sys
 with open(sys.argv[1], encoding="utf-8") as source:
     releases = json.load(source)
-published = [item for item in releases if not item.get("draft") and item.get("published_at")]
+targets = sys.argv[2].split()
+assets = {f"tmux-agent-workbench-{target}.tar.gz": target for target in targets}
+published = [item for item in releases
+             if not item.get("draft") and item.get("published_at")
+             and any(entry.get("name") in assets for entry in item.get("assets", []))]
 if not published:
-    raise SystemExit("no published tmux-agent-workbench release")
-tag = max(published, key=lambda item: item["published_at"])["tag_name"]
+    raise SystemExit(f"no published tmux-agent-workbench package for {sys.argv[2]}")
+release = max(published, key=lambda item: item["published_at"])
+tag = release["tag_name"]
+available = {entry.get("name") for entry in release["assets"]}
 if not re.fullmatch(r"v[0-9][A-Za-z0-9._-]*", tag):
     raise SystemExit("invalid tmux-agent-workbench release tag")
-print(tag)
-' "$workbench_release_tmp/releases.json") || die 'failed to select tmux-agent-workbench release'
+print(tag, next(target for asset, target in assets.items() if asset in available))
+' "$workbench_release_tmp/releases.json" "$release_target") ||
+    die 'no usable published Workbench package; current installation retained (use --from-source to build)'
+  workbench_release_tag=${release_choice%% *}
+  release_target=${release_choice#* }
 }
 
 workbench_release_target()
@@ -337,7 +301,12 @@ workbench_release_target()
       Darwin-arm64) printf '%s\n' aarch64-apple-darwin ;;
       Darwin-x86_64) printf '%s\n' x86_64-apple-darwin ;;
       Linux-aarch64|Linux-arm64) printf '%s\n' aarch64-unknown-linux-gnu ;;
-      Linux-x86_64) printf '%s\n' x86_64-unknown-linux-musl ;;
+      Linux-x86_64)
+        if getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+          printf '%s\n' 'x86_64-unknown-linux-musl x86_64-unknown-linux-gnu'
+        else
+          printf '%s\n' x86_64-unknown-linux-musl
+        fi ;;
       Linux-i686) printf '%s\n' i586-unknown-linux-musl ;;
       *) return 1 ;;
     esac
@@ -358,9 +327,8 @@ stage_workbench_core()
 prepare_workbench_release()
 {
   tag=$1
-  target=$(workbench_release_target) || die 'no tmux-agent-workbench release asset for this platform'
   archive=$workbench_release_tmp/archive.tar.gz
-  url="https://github.com/lukewang1024/tmux-agent-workbench/releases/download/$tag/tmux-agent-workbench-$target.tar.gz"
+  url="https://github.com/lukewang1024/tmux-agent-workbench/releases/download/$tag/tmux-agent-workbench-$release_target.tar.gz"
   run_quiet curl -fsSL --retry 3 --retry-all-errors --retry-delay 1 "$url" -o "$archive" ||
     die "failed to download tmux-agent-workbench $tag"
   run_quiet tar -xzf "$archive" -C "$workbench_release_tmp" || die 'failed to unpack tmux-agent-workbench release'
@@ -369,6 +337,10 @@ prepare_workbench_release()
   release_version=$("$release_binary" --version | awk '{print $2}')
   [ "$release_version" = "${tag#v}" ] || die "tmux-agent-workbench release version mismatch: $release_version"
   stage_workbench_core
+  if [ "$release_target" = x86_64-unknown-linux-gnu ]; then
+    run_quiet cp "$workbench_core_stage" "$workbench_release_tmp/verified-core" ||
+      die 'failed to preserve the verified release core'
+  fi
 }
 
 build_workbench_source()
@@ -404,12 +376,12 @@ prepare_workbench_source()
 
 workbench_local_core_compatible()
 {
-  python3 - "$workbench_dir" <<'PY'
+  python3 - "$workbench_dir" "$workbench_core_mode" "$workbench_target" <<'PY'
 from pathlib import PurePosixPath
 import subprocess
 import sys
 
-repo = sys.argv[1]
+repo, mode, target = sys.argv[1:]
 def names(*args):
     return subprocess.run(['git', '-C', repo, *args, '-z'], stdout=subprocess.PIPE,
                           check=True).stdout.split(b'\0')
@@ -421,9 +393,12 @@ for raw in changed:
         continue
     name = raw.decode('utf-8', 'surrogateescape')
     path = PurePosixPath(name)
-    if name != 'workbench.tmux' and not (name.startswith('tests/') and path.suffix in ('.py', '.sh')):
+    cargo_paths = ('src', 'build.rs', 'Cargo.toml', 'Cargo.lock', '.cargo')
+    if (path.parts[0] in cargo_paths or path.suffix == '.rs' or
+            (mode == 'source' and name != 'workbench.tmux' and
+             not (name.startswith('tests/') and path.suffix in ('.py', '.sh')))):
         sys.exit(1)
-    for revision in ([], ['HEAD']):
+    for revision in ([], ['HEAD'], [target]):
         grep = subprocess.run(['git', '-C', repo, 'grep', '-F', '-q', '-e', path.name,
                                *revision, '--', 'src', 'build.rs', 'Cargo.toml', '.cargo'],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -445,9 +420,11 @@ activate_workbench_core()
 
 mode=update
 workbench_only=0
+workbench_core_mode=release
 while [ "$#" -gt 0 ]; do
   case $1 in
     --check) mode=check ;;
+    --from-source) workbench_core_mode=source ;;
     --workbench-only) workbench_only=1 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
@@ -495,7 +472,16 @@ for repo do
   if [ "$repo" = "$agent_team_dir" ] && [ "$agent_team_skipped" -eq 1 ]; then continue; fi
   fetch_repo "$repo"
 done
-latest_workbench_release_tag
+workbench_release_tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmux-workbench-release.XXXXXX")
+workbench_upstream_commit=$(git -C "$workbench_dir" rev-parse "$workbench_main_upstream^{commit}")
+workbench_release_tag=
+if [ "$workbench_core_mode" = source ]; then
+  workbench_target=$workbench_upstream_commit
+else
+  latest_workbench_release_tag
+  workbench_target=$(git -C "$workbench_dir" rev-parse --verify "refs/tags/$workbench_release_tag^{commit}" 2>/dev/null) ||
+    die "release tag $workbench_release_tag is missing from the Workbench checkout"
+fi
 
 if [ "$mode" = check ]; then
   printf '%s\n' 'tmux-workbench-update: checking updates'
@@ -505,23 +491,25 @@ if [ "$mode" = check ]; then
   fi
   report_workbench_repo
   if [ "$workbench_only" -eq 0 ]; then report_repo "$theme_dir"; fi
-  printf 'tmux-agent-workbench release: %s published\n' "$workbench_release_tag"
-  check_upstream=$(git -C "$workbench_dir" rev-parse "$workbench_main_upstream^{commit}")
-  check_tag=$(git -C "$workbench_dir" rev-parse --verify "$workbench_release_tag^{commit}" 2>/dev/null || true)
-  if [ -z "$check_tag" ] || ! workbench_release_compatible "$check_tag" "$check_upstream"; then
-    printf '%s\n' 'tmux-agent-workbench: latest main differs from the published core; update will build from source'
+  if [ "$workbench_core_mode" = source ]; then
+    printf 'tmux-agent-workbench: update will build from source at %.12s\n' "$workbench_target"
     if ! command -v cargo >/dev/null 2>&1; then
       printf '%s\n' 'tmux-agent-workbench: warning: cargo is required for the source build' >&2
     fi
+  else
+    printf 'tmux-agent-workbench release: %s published\n' "$workbench_release_tag"
   fi
   exit 0
 fi
 
-validate_workbench_release
-workbench_expected_version=${workbench_release_tag#v}
 if [ "$workbench_core_mode" = source ]; then
+  printf '%s\n' 'tmux-agent-workbench: building the current main from source'
   prepare_workbench_source
 else
+  if [ "$workbench_development_checkout" -eq 0 ] && ! workbench_local_core_compatible; then
+    die 'local Workbench changes may affect the core; use --from-source or move those changes to a separate worktree'
+  fi
+  workbench_expected_version=${workbench_release_tag#v}
   prepare_workbench_release "$workbench_release_tag"
 fi
 
@@ -577,11 +565,11 @@ if ! python3 "$script_dir/tmux-workbench-migrate.py" \
 fi
 
 if [ "$workbench_pending_local_changes" -eq 0 ] && ! workbench_local_core_compatible; then
+  [ "$workbench_core_mode" = source ] || die 'reapplied Workbench changes may affect the core; use --from-source'
   command -v cargo >/dev/null 2>&1 || die 'cargo is required to build reapplied Workbench core changes; local changes remain in the checkout'
   printf '%s\n' 'tmux-agent-workbench: reapplied local changes affect core inputs; rebuilding the core'
   workbench_before_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
     die 'failed to inspect local changes before the source build'
-  workbench_core_mode=source
   build_workbench_source "$workbench_dir"
   workbench_after_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
     die 'failed to inspect local changes after the source build'
@@ -594,9 +582,24 @@ activate_workbench_core
 workbench_before_install=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
   die 'failed to inspect tmux-agent-workbench local changes'
 printf '%s\n' 'tmux-workbench-update: installing workbench commands'
-if [ "$workbench_core_mode" = source ]; then workbench_release_only=0
-else workbench_release_only=1; fi
-if ! run_quiet env TMUX_AGENT_WORKBENCH_RELEASE_ONLY="$workbench_release_only" TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 TMUX_AGENT_WORKBENCH_RELEASE_TAG="$workbench_release_tag" "$workbench_dir/install" "$bin_dir"; then
+install_workbench_commands()
+{
+  if [ "$workbench_core_mode" = release ]; then
+    # Some release installers still default to the musl asset on x86_64.
+    # Reuse the verified binary for a GNU release and forbid a Cargo fallback.
+    mkdir -p "$workbench_release_tmp/no-build"
+    printf '%s\n' '#!/bin/sh' 'echo "Source builds require --from-source" >&2' 'exit 1' >"$workbench_release_tmp/no-build/cargo"
+    chmod 755 "$workbench_release_tmp/no-build/cargo"
+    release_only=1
+    [ "$release_target" != x86_64-unknown-linux-gnu ] || release_only=0
+    run_quiet env PATH="$workbench_release_tmp/no-build:$PATH" TMUX_AGENT_WORKBENCH_RELEASE_ONLY="$release_only" \
+      TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 TMUX_AGENT_WORKBENCH_RELEASE_TAG="$workbench_release_tag" "$workbench_dir/install" "$bin_dir"
+  else
+    run_quiet env TMUX_AGENT_WORKBENCH_RELEASE_ONLY=0 TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 "$workbench_dir/install" "$bin_dir"
+  fi
+}
+
+if ! install_workbench_commands; then
   # The installer may have replaced the core before failing. Restore the
   # artifact verified before the checkout was advanced.
   stage_workbench_core
@@ -616,7 +619,8 @@ if [ -n "$(git -C "$workbench_dir" status --porcelain --untracked-files=all)" ];
 fi
 workbench_actual_version=$("$workbench_core" --version 2>/dev/null | awk '{print $2}')
 if [ "$workbench_actual_version" != "$workbench_expected_version" ] ||
-   { [ "$workbench_core_mode" = source ] && ! cmp -s "$workbench_core" "$workbench_release_tmp/verified-core"; }; then
+   { { [ "$workbench_core_mode" = source ] || [ "$release_target" = x86_64-unknown-linux-gnu ]; } &&
+     ! cmp -s "$workbench_core" "$workbench_release_tmp/verified-core"; }; then
   stage_workbench_core
   activate_workbench_core
   die 'tmux-agent-workbench installer provided a mismatched core; restored the verified artifact'

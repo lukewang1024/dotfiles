@@ -213,8 +213,8 @@ tmux-workbench-update
 tmux-workbench-update --workbench-only
 ```
 
-This fast-forwards `dotfiles`, `agent-team`, `tmux-agent-workbench`, and
-`tmux-adaptive-theme`, runs the dotfiles sync and both command installers,
+This fast-forwards `dotfiles`, `agent-team`, and `tmux-adaptive-theme`,
+aligns Workbench with the selected version, and runs the dotfiles sync and command installers,
 then restarts the Workbench daemon and existing sidebar panes before reloading
 a running tmux server. The agent-team checkout defaults to
 `$XDG_DATA_HOME/agent-team`; set `AGENT_TEAM_REPO` if it is elsewhere. When
@@ -226,14 +226,13 @@ worktree and prints its path. Local changes are stashed during the update and
 reapplied to `main` afterward, regardless of the original branch. A trial apply
 checks for conflicts before touching the installation checkout; if it conflicts,
 the recovery worktree and stash are retained. Ignored files remain in place; an
-ignored file that would be overwritten stops the update. The updater uses the latest
-published release, including prereleases, when its core inputs match `main`.
-Otherwise it builds the current `main` in a temporary worktree with Cargo and
-reports the source commit. The resulting core is verified before the Workbench
-checkout changes; if its installer replaces it or fails, the verified core is
-restored and the update reports failure. Reapplied local changes intentionally
-override the clean checkout where they differ; if they affect core inputs, the
-updater rebuilds the core with those changes as well.
+ignored file that would be overwritten stops the update. By default, the updater
+installs the newest published Workbench package for the device (including
+prereleases) and uses the matching release tag for the checkout. If no suitable
+package is available, the current installation is kept. Pass `--from-source`
+to build upstream `main` with Cargo, including reapplied changes that affect
+the core. The updater verifies the binary before advancing the checkout and
+restores that binary if the installer does not install a matching core.
 Use `--workbench-only` to update just the plugin and core when another checkout
 is in use; combine it with `--check` to inspect only Workbench updates.
 
