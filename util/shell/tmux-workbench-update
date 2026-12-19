@@ -284,6 +284,42 @@ print(tag, next(target for asset, target in assets.items() if asset in available
   release_target=${release_choice#* }
 }
 
+workbench_has_newer_installation()
+{
+  [ -x "$workbench_core" ] || return 1
+  installed_version=$("$workbench_core" --version 2>/dev/null | awk 'NR == 1 {print $2}')
+  release_version=${workbench_release_tag#v}
+  [ -n "$installed_version" ] || return 1
+
+  # Source builds can share the release's version string. Preserve the installed
+  # core and checkout when HEAD contains work beyond the selected tag.
+  if [ "${installed_version%%+*}" = "${release_version%%+*}" ]; then
+    installed_head=$(git -C "$workbench_dir" rev-parse HEAD) || return 1
+    if ! git -C "$workbench_dir" merge-base --is-ancestor "$installed_head" "$workbench_target"; then
+      return 0
+    fi
+  fi
+
+  python3 - "$installed_version" "$release_version" <<'PYTHON'
+import re
+import sys
+
+def semver(text):
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?", text)
+    if not match:
+        return None
+    prerelease = match[4]
+    identifiers = tuple(
+        (0, int(part)) if part.isdigit() else (1, part)
+        for part in prerelease.split(".")
+    ) if prerelease else ()
+    return tuple(map(int, match.groups()[:3])), prerelease is None, identifiers
+
+installed, published = map(semver, sys.argv[1:])
+sys.exit(0 if installed is not None and published is not None and installed > published else 1)
+PYTHON
+}
+
 workbench_release_target()
 {
   android=0
@@ -475,12 +511,17 @@ done
 workbench_release_tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmux-workbench-release.XXXXXX")
 workbench_upstream_commit=$(git -C "$workbench_dir" rev-parse "$workbench_main_upstream^{commit}")
 workbench_release_tag=
+workbench_keep_installed=0
 if [ "$workbench_core_mode" = source ]; then
   workbench_target=$workbench_upstream_commit
 else
   latest_workbench_release_tag
   workbench_target=$(git -C "$workbench_dir" rev-parse --verify "refs/tags/$workbench_release_tag^{commit}" 2>/dev/null) ||
     die "release tag $workbench_release_tag is missing from the Workbench checkout"
+  if workbench_has_newer_installation; then
+    workbench_keep_installed=1
+    printf 'tmux-agent-workbench: keeping installed %s ahead of release %s\n' "$installed_version" "$workbench_release_tag"
+  fi
 fi
 
 if [ "$mode" = check ]; then
@@ -489,7 +530,7 @@ if [ "$mode" = check ]; then
     report_repo "$dotfiles_dir"
     if [ "$agent_team_skipped" -eq 0 ]; then report_repo "$agent_team_dir"; fi
   fi
-  report_workbench_repo
+  [ "$workbench_keep_installed" -eq 1 ] || report_workbench_repo
   if [ "$workbench_only" -eq 0 ]; then report_repo "$theme_dir"; fi
   if [ "$workbench_core_mode" = source ]; then
     printf 'tmux-agent-workbench: update will build from source at %.12s\n' "$workbench_target"
@@ -502,7 +543,9 @@ if [ "$mode" = check ]; then
   exit 0
 fi
 
-if [ "$workbench_core_mode" = source ]; then
+if [ "$workbench_keep_installed" -eq 1 ]; then
+  [ "$workbench_only" -eq 0 ] || exit 0
+elif [ "$workbench_core_mode" = source ]; then
   printf '%s\n' 'tmux-agent-workbench: building the current main from source'
   prepare_workbench_source
 else
@@ -539,93 +582,95 @@ else
   fi
 fi
 
-if [ "$workbench_main_missing" -eq 1 ]; then
-  run_quiet git -C "$workbench_dir" branch --track main origin/main ||
-    die 'failed to create the tmux-agent-workbench main branch'
-fi
-workbench_before_migration=$(git -C "$workbench_dir" rev-parse HEAD)
-workbench_before_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 workbench_pending_local_changes=0
-if ! python3 "$script_dir/tmux-workbench-migrate.py" \
-  --repo "$workbench_dir" --target "$workbench_target" \
-  --recovery-root "$xdg_data_home/tmux-agent-workbench/recovered-worktrees"; then
-  # If the new main is clean, finish installing the verified release even if
-  # local changes need manual recovery; report that incomplete state below.
-  workbench_after_failure=$(git -C "$workbench_dir" rev-parse HEAD 2>/dev/null || true)
-  workbench_after_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-  workbench_after_status=$(git -C "$workbench_dir" status --porcelain --untracked-files=all 2>/dev/null || printf unknown)
-  if { [ "$workbench_before_migration" != "$workbench_target" ] || [ "$workbench_before_branch" != main ]; } &&
-     [ "$workbench_after_failure" = "$workbench_target" ] && [ "$workbench_after_branch" = main ] &&
-     [ -z "$workbench_after_status" ]; then
-    workbench_pending_local_changes=1
-    printf '%s\n' 'tmux-workbench-update: finishing the clean release installation; local changes require attention' >&2
-  else
-    die 'failed to preserve and update the tmux-agent-workbench checkout'
-  fi
-fi
-
-if [ "$workbench_pending_local_changes" -eq 0 ] && ! workbench_local_core_compatible; then
-  [ "$workbench_core_mode" = source ] || die 'reapplied Workbench changes may affect the core; use --from-source'
-  command -v cargo >/dev/null 2>&1 || die 'cargo is required to build reapplied Workbench core changes; local changes remain in the checkout'
-  printf '%s\n' 'tmux-agent-workbench: reapplied local changes affect core inputs; rebuilding the core'
-  workbench_before_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
-    die 'failed to inspect local changes before the source build'
-  build_workbench_source "$workbench_dir"
-  workbench_after_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
-    die 'failed to inspect local changes after the source build'
-  [ "$workbench_before_build" = "$workbench_after_build" ] ||
-    die 'tmux-agent-workbench checkout changed during the source build; refusing to install a mixed version'
-fi
-activate_workbench_core
-
-[ -x "$workbench_dir/install" ] || die 'tmux-agent-workbench installer is missing or not executable'
-workbench_before_install=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
-  die 'failed to inspect tmux-agent-workbench local changes'
-printf '%s\n' 'tmux-workbench-update: installing workbench commands'
-install_workbench_commands()
+install_workbench_update()
 {
-  if [ "$workbench_core_mode" = release ]; then
-    # Some release installers still default to the musl asset on x86_64.
-    # Reuse the verified binary for a GNU release and forbid a Cargo fallback.
-    mkdir -p "$workbench_release_tmp/no-build"
-    printf '%s\n' '#!/bin/sh' 'echo "Source builds require --from-source" >&2' 'exit 1' >"$workbench_release_tmp/no-build/cargo"
-    chmod 755 "$workbench_release_tmp/no-build/cargo"
-    release_only=1
-    [ "$release_target" != x86_64-unknown-linux-gnu ] || release_only=0
-    run_quiet env PATH="$workbench_release_tmp/no-build:$PATH" TMUX_AGENT_WORKBENCH_RELEASE_ONLY="$release_only" \
-      TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 TMUX_AGENT_WORKBENCH_RELEASE_TAG="$workbench_release_tag" "$workbench_dir/install" "$bin_dir"
-  else
-    run_quiet env TMUX_AGENT_WORKBENCH_RELEASE_ONLY=0 TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 "$workbench_dir/install" "$bin_dir"
+  if [ "$workbench_main_missing" -eq 1 ]; then
+    run_quiet git -C "$workbench_dir" branch --track main origin/main ||
+      die 'failed to create the tmux-agent-workbench main branch'
   fi
-}
+  workbench_before_migration=$(git -C "$workbench_dir" rev-parse HEAD)
+  workbench_before_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  if ! python3 "$script_dir/tmux-workbench-migrate.py" \
+    --repo "$workbench_dir" --target "$workbench_target" \
+    --recovery-root "$xdg_data_home/tmux-agent-workbench/recovered-worktrees"; then
+    # If the new main is clean, finish installing the verified release even if
+    # local changes need manual recovery; report that incomplete state below.
+    workbench_after_failure=$(git -C "$workbench_dir" rev-parse HEAD 2>/dev/null || true)
+    workbench_after_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+    workbench_after_status=$(git -C "$workbench_dir" status --porcelain --untracked-files=all 2>/dev/null || printf unknown)
+    if { [ "$workbench_before_migration" != "$workbench_target" ] || [ "$workbench_before_branch" != main ]; } &&
+       [ "$workbench_after_failure" = "$workbench_target" ] && [ "$workbench_after_branch" = main ] &&
+       [ -z "$workbench_after_status" ]; then
+      workbench_pending_local_changes=1
+      printf '%s\n' 'tmux-workbench-update: finishing the clean release installation; local changes require attention' >&2
+    else
+      die 'failed to preserve and update the tmux-agent-workbench checkout'
+    fi
+  fi
 
-if ! install_workbench_commands; then
-  # The installer may have replaced the core before failing. Restore the
-  # artifact verified before the checkout was advanced.
-  stage_workbench_core
+  if [ "$workbench_pending_local_changes" -eq 0 ] && ! workbench_local_core_compatible; then
+    [ "$workbench_core_mode" = source ] || die 'reapplied Workbench changes may affect the core; use --from-source'
+    command -v cargo >/dev/null 2>&1 || die 'cargo is required to build reapplied Workbench core changes; local changes remain in the checkout'
+    printf '%s\n' 'tmux-agent-workbench: reapplied local changes affect core inputs; rebuilding the core'
+    workbench_before_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
+      die 'failed to inspect local changes before the source build'
+    build_workbench_source "$workbench_dir"
+    workbench_after_build=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
+      die 'failed to inspect local changes after the source build'
+    [ "$workbench_before_build" = "$workbench_after_build" ] ||
+      die 'tmux-agent-workbench checkout changed during the source build; refusing to install a mixed version'
+  fi
   activate_workbench_core
-  die 'failed to install tmux-agent-workbench commands'
-fi
 
-workbench_actual=$(git -C "$workbench_dir" rev-parse HEAD)
-workbench_actual_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
-workbench_after_install=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
-  die 'failed to inspect tmux-agent-workbench local changes after installation'
-[ "$workbench_actual" = "$workbench_target" ] && [ "$workbench_actual_branch" = main ] &&
-  [ "$workbench_before_install" = "$workbench_after_install" ] ||
-  die 'tmux-agent-workbench checkout changed during installation; installed components may be inconsistent'
-if [ -n "$(git -C "$workbench_dir" status --porcelain --untracked-files=all)" ]; then
-  printf '%s\n' 'tmux-agent-workbench: local changes are present on updated main'
-fi
-workbench_actual_version=$("$workbench_core" --version 2>/dev/null | awk '{print $2}')
-if [ "$workbench_actual_version" != "$workbench_expected_version" ] ||
-   { { [ "$workbench_core_mode" = source ] || [ "$release_target" = x86_64-unknown-linux-gnu ]; } &&
-     ! cmp -s "$workbench_core" "$workbench_release_tmp/verified-core"; }; then
-  stage_workbench_core
-  activate_workbench_core
-  die 'tmux-agent-workbench installer provided a mismatched core; restored the verified artifact'
-fi
-python3 - "$workbench_dir" "$bin_dir" <<'PY' || die 'tmux-agent-workbench command links do not match the installed checkout'
+  [ -x "$workbench_dir/install" ] || die 'tmux-agent-workbench installer is missing or not executable'
+  workbench_before_install=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
+    die 'failed to inspect tmux-agent-workbench local changes'
+  printf '%s\n' 'tmux-workbench-update: installing workbench commands'
+  install_workbench_commands()
+  {
+    if [ "$workbench_core_mode" = release ]; then
+      # Some release installers still default to the musl asset on x86_64.
+      # Reuse the verified binary for a GNU release and forbid a Cargo fallback.
+      mkdir -p "$workbench_release_tmp/no-build"
+      printf '%s\n' '#!/bin/sh' 'echo "Source builds require --from-source" >&2' 'exit 1' >"$workbench_release_tmp/no-build/cargo"
+      chmod 755 "$workbench_release_tmp/no-build/cargo"
+      release_only=1
+      [ "$release_target" != x86_64-unknown-linux-gnu ] || release_only=0
+      run_quiet env PATH="$workbench_release_tmp/no-build:$PATH" TMUX_AGENT_WORKBENCH_RELEASE_ONLY="$release_only" \
+        TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 TMUX_AGENT_WORKBENCH_RELEASE_TAG="$workbench_release_tag" "$workbench_dir/install" "$bin_dir"
+    else
+      run_quiet env TMUX_AGENT_WORKBENCH_RELEASE_ONLY=0 TMUX_AGENT_WORKBENCH_INSTALL_SOURCE=0 "$workbench_dir/install" "$bin_dir"
+    fi
+  }
+
+  if ! install_workbench_commands; then
+    # The installer may have replaced the core before failing. Restore the
+    # artifact verified before the checkout was advanced.
+    stage_workbench_core
+    activate_workbench_core
+    die 'failed to install tmux-agent-workbench commands'
+  fi
+
+  workbench_actual=$(git -C "$workbench_dir" rev-parse HEAD)
+  workbench_actual_branch=$(git -C "$workbench_dir" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+  workbench_after_install=$(python3 "$script_dir/tmux-workbench-migrate.py" --repo "$workbench_dir" --fingerprint) ||
+    die 'failed to inspect tmux-agent-workbench local changes after installation'
+  [ "$workbench_actual" = "$workbench_target" ] && [ "$workbench_actual_branch" = main ] &&
+    [ "$workbench_before_install" = "$workbench_after_install" ] ||
+    die 'tmux-agent-workbench checkout changed during installation; installed components may be inconsistent'
+  if [ -n "$(git -C "$workbench_dir" status --porcelain --untracked-files=all)" ]; then
+    printf '%s\n' 'tmux-agent-workbench: local changes are present on updated main'
+  fi
+  workbench_actual_version=$("$workbench_core" --version 2>/dev/null | awk '{print $2}')
+  if [ "$workbench_actual_version" != "$workbench_expected_version" ] ||
+     { { [ "$workbench_core_mode" = source ] || [ "$release_target" = x86_64-unknown-linux-gnu ]; } &&
+       ! cmp -s "$workbench_core" "$workbench_release_tmp/verified-core"; }; then
+    stage_workbench_core
+    activate_workbench_core
+    die 'tmux-agent-workbench installer provided a mismatched core; restored the verified artifact'
+  fi
+  python3 - "$workbench_dir" "$bin_dir" <<'PY' || die 'tmux-agent-workbench command links do not match the installed checkout'
 import os
 from pathlib import Path
 import sys
@@ -643,10 +688,16 @@ for name, source in expected.items():
         sys.exit(1)
 PY
 
+}
+
+if [ "$workbench_keep_installed" -eq 0 ]; then
+  install_workbench_update
+fi
+
 # Existing daemon and sidebar processes keep the old executable mapped after
 # it is replaced. Stop the daemon, reload the plugin, and respawn sidebar panes
 # in place so their layout and window membership are preserved.
-if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
+if [ "$workbench_keep_installed" -eq 0 ] && command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
   printf '%s\n' 'tmux-workbench-update: reloading active tmux server'
   workbench_command=$bin_dir/tmux-agent-workbench
   if [ -x "$workbench_command" ]; then
