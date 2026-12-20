@@ -4,13 +4,16 @@ set -eu
 PATH="${PREFIX:-/data/data/com.termux/files/usr}/bin:/system/bin:$PATH"
 export PATH
 palette_dir=${TERMUX_THEME_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/config/termux}
-apply_theme() {
-    config=$("${TERMUX_THEME_AM:-/system/bin/am}" get-config 2>/dev/null) || return 0
+system_appearance() {
+    config=$("${TERMUX_THEME_AM:-/system/bin/am}" get-config 2>/dev/null) || return 1
     case "$config" in
-        *-notnight-*) mode=light ;;
-        *-night-*) mode=dark ;;
-        *) return 0 ;;
+        *-notnight-*) printf '%s\n' light ;;
+        *-night-*) printf '%s\n' dark ;;
+        *) return 1 ;;
     esac
+}
+apply_theme() {
+    mode=$(system_appearance) || return 0
     palette=$palette_dir/theme-$mode.properties
     [ -r "$palette" ] || return 1
     target=$HOME/.termux/colors.properties
@@ -38,6 +41,7 @@ apply_theme() {
     fi
 }
 case "${1:-}" in
+    --print-mode) system_appearance ;;
     --once) apply_theme ;;
     --local-once) apply_theme local ;;
     '')
@@ -46,5 +50,5 @@ case "${1:-}" in
             sleep 10
         done
         ;;
-    *) printf 'Usage: termux-system-theme [--once|--local-once]\n' >&2; exit 2 ;;
+    *) printf 'Usage: termux-system-theme [--once|--local-once|--print-mode]\n' >&2; exit 2 ;;
 esac
