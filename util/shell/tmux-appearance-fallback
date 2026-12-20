@@ -32,6 +32,9 @@ case "${1:-}" in
          else
             want=light
          fi
+      elif command -v termux-system-theme >/dev/null 2>&1 &&
+           want=$(termux-system-theme --print-mode); then
+         :
       else
          state=${XDG_STATE_HOME:-"$HOME/.local/state"}/appearance
          want=$(sed -n '1p' "$state" 2>/dev/null || true)
@@ -61,7 +64,14 @@ if [ "${2:-}" = all ]; then
    # value makes all nested tmux calls, including set-appearance.sh, use that
    # socket without teaching those helpers a second -S calling convention.
    trace_event "${1:-}" all dispatch
-   for dir in "${TMUX_TMPDIR:-}" /tmp; do
+   # Termux defaults to $PREFIX/var/run, which differs from TMPDIR.
+   default_socket=$(TMUX='' tmux display-message -p '#{socket_path}' 2>/dev/null || true)
+   if [ -S "$default_socket" ]; then
+      default_socket_root=$(dirname "$(dirname "$default_socket")")
+   else
+      default_socket_root=
+   fi
+   for dir in "${TMUX_TMPDIR:-}" "$default_socket_root" /tmp; do
       [ -n "$dir" ] || continue
       socket_dir=$dir/tmux-$(id -u)
       [ -d "$socket_dir" ] || continue
