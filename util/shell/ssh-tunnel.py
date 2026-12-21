@@ -25,6 +25,12 @@ def worker_environment():
         value = env.get(name) or env.get(name.lower())
         if value is not None:
             env[name] = env[name.lower()] = value
+    # A Widget process can start without shell initialization. Find installed
+    # credential helpers without changing the precedence of caller tools.
+    paths = os.get_exec_path(env)
+    local_bin = str(Path.home() / '.local/bin')
+    if local_bin not in paths:
+        env['PATH'] = os.pathsep.join([*paths, local_bin])
     return env
 
 
@@ -169,7 +175,7 @@ class Tunnel:
             self.stop()
         self.start(profile)
 
-    def needs_kerberos_sign_in(self):
+    def kerberos_refresh_failed(self):
         try:
             with self.log.open('rb') as stream:
                 stream.seek(max(0, stream.seek(0, os.SEEK_END) - 8192))
@@ -188,17 +194,17 @@ class Tunnel:
             if status['ready']:
                 print(f"{self.name}: ready (pid {status['pid']})")
                 return 0
-            if self.needs_kerberos_sign_in():
-                host = status['profile']['host']
-                print(f'{self.name}: Kerberos ticket missing or expired. This host uses Kerberos authentication. '
-                      f'Run ssh-connect connect {host} in your terminal to sign in, '
-                      f'then retry. See {self.log}.', file=sys.stderr)
-                return 75
             if not status['running']:
                 raise TunnelError(f'SSH worker stopped; see {self.log}.')
             if time.monotonic() >= deadline:
-                print(f'{self.name}: connecting; automatic retries continue. '
-                      f'See {self.log}; use ssh-tunnel reconnect {self.name} to retry now.', file=sys.stderr)
+                if self.kerberos_refresh_failed():
+                    host = status['profile']['host']
+                    print(f'{self.name}: Kerberos ticket could not be renewed yet. Automatic retries continue. '
+                          f'Check access to the Kerberos server. If sign-in is needed, run '
+                          f'ssh-connect connect {host}. See {self.log}.', file=sys.stderr)
+                else:
+                    print(f'{self.name}: connecting; automatic retries continue. '
+                          f'See {self.log}; use ssh-tunnel reconnect {self.name} to retry now.', file=sys.stderr)
                 return 75
             time.sleep(.1)
 
