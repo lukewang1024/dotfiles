@@ -14,6 +14,14 @@ SPEC.loader.exec_module(PWA)
 
 
 class PWATunnelTests(unittest.TestCase):
+    def test_widget_leaves_failure_visible_in_its_terminal(self):
+        with (patch.object(PWA.sys, 'argv', ['pwa-tunnel', 'open', 'workbench']),
+              patch.object(PWA.sys.stdin, 'isatty', return_value=True),
+              patch.object(PWA, 'launch', return_value=75),
+              patch('builtins.input') as acknowledge):
+            self.assertEqual(PWA.main(widget=True), 75)
+            acknowledge.assert_called_once_with('連線或啟動失敗。按 Enter 關閉。')
+
     def test_launch_waits_for_tunnel_before_opening_app(self):
         with tempfile.TemporaryDirectory() as directory:
             profile = Path(directory) / 'workbench.json'
