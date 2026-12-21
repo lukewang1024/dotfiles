@@ -1,5 +1,6 @@
 """Exercise detached tunnel ownership and recovery with a local fake SSH server."""
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'util/shell/ssh-tunnel'
@@ -143,6 +145,21 @@ with Server(('127.0.0.1', port), Handler) as server:
         os.kill(self.attempts()[0]['pid'], signal.SIGKILL)
         self.await_condition(lambda: len(self.attempts()) >= 2 and self.status()['ready'])
         self.assertEqual(self.status()['pid'], supervisor)
+
+    def test_kerberos_error_is_reported_from_current_worker_only(self):
+        with patch.dict(os.environ, self.env):
+            tunnel = MODULE.Tunnel('web')
+        failure = 'FAIL Cannot refresh the configured TGT unattended; run ssh-connect interactively to obtain it.\n'
+        tunnel.log.write_text('starting tunnel\n' + failure + 'starting tunnel\n')
+        self.assertFalse(tunnel.needs_kerberos_sign_in())
+        with tunnel.log.open('a') as stream:
+            stream.write(failure)
+        status = {'ready': False, 'running': True, 'profile': {'host': 'devbox'}}
+        with (patch.object(tunnel, 'status', return_value=status),
+              patch.object(sys, 'stderr', new_callable=io.StringIO) as stderr):
+            self.assertEqual(tunnel.wait(25), 75)
+            self.assertIn('Kerberos ticket missing or expired', stderr.getvalue())
+            self.assertIn('ssh-connect connect devbox', stderr.getvalue())
 
     def test_timeout_leaves_background_retries_and_manual_reconnect_is_immediate(self):
         (self.home / 'offline').touch()
