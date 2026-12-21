@@ -341,7 +341,7 @@ def windows_category(c, tier):
         install(c, 'scoop-fonts', packages(group, 'fonts'))
     install(c, 'winget', packages(group, 'wingetPkgs'))
     if tier == 'cli_core':
-        c.task('agent_team_setup')
+        sequence(c, 'agent_team_setup', 'install_agent_cli_tools')
     if tier == 'gui_core':
         c.task('set_windows_configs')
 
@@ -611,7 +611,7 @@ def prepare_termux_env(c, mode='core'):
         c.command('tmux-agent-workbench', 'client', 'setup', 'termux')
     else:
         c.note('tmux-agent-workbench unavailable; mobile notifications are not configured')
-    sequence(c, 'vim_plugins_setup', 'termux_ssh_setup', 'setup_machine_fabric')
+    sequence(c, 'vim_plugins_setup', 'termux_ssh_setup', 'install_agent_cli_tools', 'setup_machine_fabric')
     c.note('Optional fingerprint SSH unlock: ./init ssh-biometric')
 
 

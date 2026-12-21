@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import shlex
 import sys
 
 from .engine import Failure, Skip
@@ -194,7 +195,8 @@ def sync(c):
 @task('core_env_setup')
 def core(c):
     sequence(c, 'basic_env_setup', 'shell_setup', 'tmux_plugins_setup', 'vim_plugins_setup',
-             'anyenv_setup', 'rustup_setup', 'uv_setup', 'pnpm_setup', 'agent_team_setup')
+             'anyenv_setup', 'rustup_setup', 'uv_setup', 'pnpm_setup', 'agent_team_setup',
+             'install_agent_cli_tools')
 
 
 @task('extra_env_setup')
@@ -579,10 +581,19 @@ TASKS['uv_setup'] = install_uv
 
 @task()
 def install_pnpm(c):
-    if c.exists('pnpm'):
-        raise Skip('pnpm is already installed')
     pnpm_home = c.data / 'pnpm'
     c.env['PNPM_HOME'] = str(pnpm_home)
+    if c.exists('pnpm') and (c.platform != 'termux' or
+                             c.command('node', pnpm_home / 'lib/node_modules/pnpm/bin/pnpm.cjs',
+                                       '--version', check=False) == 0):
+        raise Skip('pnpm is already installed')
+    if c.platform == 'termux':
+        # pnpm 12 bootstraps a native CLI that fails on Android storage.
+        # Keep Termux on pnpm 10's JavaScript CLI.
+        c.command('npm', 'install', '-g', '--prefix', pnpm_home, 'pnpm@10')
+        c.link(pnpm_home / 'bin/pnpm', c.bin / 'pnpm')
+        c.link(pnpm_home / 'bin/pnpx', c.bin / 'pnpx')
+        return
     if c.exists('brew') and c.command('brew', 'install', 'pnpm', check=False) == 0:
         return
     extra = {'PNPM_HOME': str(pnpm_home)}
@@ -653,8 +664,112 @@ def install_common_packages(c, level='all'):
 
 @task()
 def install_ai_agent_tools(c):
-    c.installer('https://claude.ai/install.sh', 'bash')
-    c.installer('https://chatgpt.com/codex/install.sh', 'sh', env={'CODEX_NON_INTERACTIVE': '1'})
+    if c.platform == 'windows':
+        c.installer('https://claude.ai/install.ps1', 'powershell')
+        c.installer('https://chatgpt.com/codex/install.ps1', 'powershell',
+                    env={'CODEX_NON_INTERACTIVE': '1'})
+    else:
+        c.installer('https://claude.ai/install.sh', 'bash')
+        c.installer('https://chatgpt.com/codex/install.sh', 'sh', env={'CODEX_NON_INTERACTIVE': '1'})
+    c.task('install_agent_cli_tools')
+
+
+@task()
+def install_agent_cli_tools(c):
+    sequence(c, 'install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi')
+
+
+@task()
+def install_agy(c):
+    if c.platform in ('ish', 'cygwin'):
+        raise Skip('Antigravity CLI requires a supported 64-bit native platform')
+    windows = c.platform == 'windows'
+    c.installer('https://antigravity.google/cli/install.' + ('ps1' if windows else 'sh'),
+                'powershell' if windows else 'bash', '--dir', str(c.bin))
+    c.command(c.bin / ('agy.exe' if windows else 'agy'), '--version')
+
+
+@task()
+def install_agy_hakimi_patch(c):
+    # Upstream's standalone Python tool supports Mach-O/ELF, not Windows PE.
+    if c.platform not in ('macos', 'debian', 'arch', 'chromeos', 'termux'):
+        raise Skip('Hakimi CLI patch supports macOS ARM64 and Linux/Android ELF64 only')
+    if c.platform == 'macos' and platform.machine().lower() not in ('arm64', 'aarch64'):
+        raise Skip('Hakimi CLI patch requires Apple Silicon on macOS')
+    script = c.data / 'antigravity-hakimi/agy-patch.py'
+    c.download('https://raw.githubusercontent.com/cli117/antigravity-hakimi/main/'
+               'unlock/agy-cli/agy-patch.py', script)
+    c.write(c.bin / 'agy-hakimi-patch',
+            '#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' "$@"\n',
+            mode=0o755)
+    c.command(sys.executable, script, '--help')
+
+
+@task()
+def apply_agy_hakimi_patch(c):
+    c.task('install_agy_hakimi_patch')
+    if c.platform not in ('macos', 'debian', 'arch', 'chromeos', 'termux') or (
+            c.platform == 'macos' and platform.machine().lower() not in ('arm64', 'aarch64')):
+        raise Skip('Hakimi CLI patch is unavailable on this platform')
+    c.command(sys.executable, c.data / 'antigravity-hakimi/agy-patch.py',
+              '--binary', c.bin / 'agy', '--in-place')
+
+
+@task()
+def install_opencode(c):
+    if c.platform in ('ish', 'cygwin'):
+        raise Skip('OpenCode requires a supported 64-bit native platform')
+    if c.platform == 'termux':
+        c.command('pkg', 'update', '-y')
+        c.command('pkg', 'install', '-y', 'opencode')
+    else:
+        machine = platform.machine()
+        if c.platform == 'windows':
+            machine = c.env.get('PROCESSOR_ARCHITEW6432') or c.env.get('PROCESSOR_ARCHITECTURE') or machine
+        arch = {'amd64': 'x64', 'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(machine.lower())
+        if arch is None:
+            raise Failure('OpenCode supports x64 and ARM64 only')
+        windows = c.platform == 'windows'
+        os_name = 'windows' if windows else ('darwin' if c.platform == 'macos' else 'linux')
+        # Baseline builds avoid requiring AVX2 on older x64 machines.
+        target = f'{os_name}-{arch}' + ('-baseline' if arch == 'x64' else '')
+        if os_name == 'linux':
+            target += '-musl'
+        extension = 'tar.gz' if os_name == 'linux' else 'zip'
+        stage = c.cache / 'dotfiles/opencode' / target
+        archive = stage / ('opencode.' + extension)
+        c.download(f'https://opencode.ai/update/api/latest/cli/opencode/opencode-{target}.{extension}', archive)
+        if windows:
+            def quote(value):
+                return "'" + str(value).replace("'", "''") + "'"
+            c.ps('Expand-Archive -LiteralPath ' + quote(archive) + ' -DestinationPath ' + quote(stage) + ' -Force')
+        elif extension == 'zip':
+            c.command('unzip', '-o', archive, '-d', stage)
+        else:
+            c.command('tar', '-xzf', archive, '-C', stage)
+        binary = 'opencode.exe' if windows else 'opencode'
+        c.copy(stage / binary, c.bin / binary)
+        if not windows:
+            c.command('chmod', '755', c.bin / binary)
+        c.command(c.bin / binary, '--version')
+        return
+    c.command('opencode', '--version')
+
+
+@task()
+def install_pi(c):
+    if c.platform in ('ish', 'cygwin'):
+        raise Skip('Pi requires a supported Node.js runtime')
+    if c.platform == 'termux':
+        c.command('pkg', 'update', '-y')
+        deps = ['openssl', 'npm', 'git']
+        if not c.exists('node'):
+            deps.insert(0, 'nodejs-lts')
+        c.command('pkg', 'install', '-y', '-o', 'Dpkg::Options::=--force-confold', *deps)
+        c.command('node', '--version')
+    c.task('install_pnpm')
+    c.command('pnpm', 'add', '-g', '--ignore-scripts', '@earendil-works/pi-coding-agent')
+    c.command('pi', '--version')
 
 
 @task()

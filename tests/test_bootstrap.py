@@ -533,6 +533,69 @@ class BootstrapTests(unittest.TestCase):
                             self.assertIn(value, flattened)
         self.assertFalse(any(cmd[0] in ('bash', 'sh', 'apt', 'brew') for cmd in argv))
 
+    def test_agent_installers_are_in_core_without_applying_patch(self):
+        for platform in ('macos', 'debian', 'arch', 'windows', 'termux'):
+            with self.subTest(platform=platform):
+                c = self.context(platform)
+                for name, args in select_tasks(platform, 'core', []):
+                    c.task(name, *args)
+                tasks = [e['name'] for e in c.events if e['kind'] == 'task']
+                for name in ('install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi'):
+                    self.assertIn(name, tasks)
+                commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+                self.assertFalse(any('--in-place' in argv for argv in commands))
+                self.assertTrue(any('@earendil-works/pi-coding-agent' in argv and '--ignore-scripts' in argv
+                                    for argv in commands))
+
+    def test_windows_agent_installers_use_native_commands(self):
+        c = self.context('windows')
+        c.env['PROCESSOR_ARCHITECTURE'] = 'AMD64'
+        c.env.pop('PROCESSOR_ARCHITEW6432', None)
+        c.task('install_agent_cli_tools')
+        commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+        urls = [e['url'] for e in c.events if e['kind'] == 'download']
+        self.assertTrue(any(url.endswith('/cli/install.ps1') for url in urls))
+        self.assertTrue(any(url.endswith('/opencode-windows-x64-baseline.zip') for url in urls))
+        self.assertFalse(any('antigravity-hakimi' in url for url in urls))
+        self.assertFalse(any(argv[0] in ('sh', 'bash', 'pkg') for argv in commands))
+
+    def test_termux_filters_only_legacy_codex_private_library(self):
+        inherited = dict(self.env, LD_LIBRARY_PATH='/custom/lib:/data/data/com.termux/files/usr/lib/'
+                         'node_modules/@mmmbuto/codex-cli-termux/bin:/other/lib')
+        c = Context(ROOT, 'termux', home=self.home, env=inherited, dry_run=True)
+        self.assertEqual(c.env['LD_LIBRARY_PATH'], '/custom/lib:/other/lib')
+        self.assertIn('@mmmbuto', inherited['LD_LIBRARY_PATH'])
+
+    def test_termux_pnpm_uses_js_cli_and_pi_preserves_existing_node(self):
+        c = self.context('termux')
+        with patch.object(c, 'exists', side_effect=lambda name: name == 'node'):
+            c.task('install_pi')
+        commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+        deps = next(argv for argv in commands if argv[:2] == ['pkg', 'install'])
+        self.assertIn('openssl', deps)
+        self.assertIn('npm', deps)
+        self.assertNotIn('nodejs-lts', deps)
+        self.assertIn(['npm', 'install', '-g', '--prefix', str(c.data / 'pnpm'), 'pnpm@10'], commands)
+        self.assertFalse(any(e['kind'] == 'download' and 'get.pnpm.io' in e['url'] for e in c.events))
+
+    def test_termux_opencode_uses_android_package(self):
+        c = self.context('termux')
+        c.task('install_opencode')
+        commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+        self.assertIn(['pkg', 'install', '-y', 'opencode'], commands)
+        self.assertFalse(any(argv[0] == 'pnpm' for argv in commands))
+
+    def test_hakimi_install_creates_working_launcher_without_applying_patch(self):
+        c = self.context('debian', dry=False)
+        def download(url, target):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('import sys; assert sys.argv[1:] == ["--help"]\n')
+        with patch.object(c, 'download', side_effect=download):
+            c.task('install_agy_hakimi_patch')
+        result = subprocess.run(['sh', str(c.bin / 'agy-hakimi-patch'), '--help'], capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((c.bin / 'agy').exists())
+
     def test_no_legacy_bootstrap_dispatch(self):
         self.assertEqual(list((ROOT / 'bootstrap').glob('*.sh')), [])
         self.assertEqual(list((ROOT / 'bootstrap').glob('*.ps1')), [])
