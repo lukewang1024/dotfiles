@@ -178,7 +178,7 @@ def launch(profile, no_open):
     return status
 
 
-def main():
+def main(*, widget=False):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     setup = commands.add_parser('install')
@@ -196,12 +196,21 @@ def main():
             install(args.name)
             return 0
         if args.command == 'open':
-            return launch(args.profile, args.no_open)
-        return tunnel(args.command, args.profile.stem)
+            if widget:
+                print('正在連線，請稍候…', flush=True)
+            status = launch(args.profile, args.no_open)
+        else:
+            status = tunnel(args.command, args.profile.stem)
     except (EOFError, OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         print(f'PWA 隧道：{exc or "配置已取消"}', file=sys.stderr)
-        return 1
+        status = 1
+    if status and widget and args.command == 'open' and sys.stdin.isatty():
+        try:
+            input('連線或啟動失敗。按 Enter 關閉。')
+        except (EOFError, KeyboardInterrupt):
+            pass
+    return status
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(main(widget=globals().get('TERMUX_WIDGET', False)))
