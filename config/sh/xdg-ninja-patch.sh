@@ -53,6 +53,9 @@ export NPM_CONFIG_USERCONFIG="$XDG_CONFIG_HOME/npm/npmrc"
 # percol
 alias percol='percol --rcfile=$XDG_CONFIG_HOME/percol/rc.py'
 
+# pi coding agent
+export PI_CODING_AGENT_DIR="$XDG_DATA_HOME/pi/agent"
+
 # puppeteer / @puppeteer/browsers — Chrome for Testing download cache (~/chrome, ~/browsers)
 export PUPPETEER_CACHE_DIR="$XDG_CACHE_HOME/puppeteer"
 

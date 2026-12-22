@@ -184,6 +184,17 @@ class Context:
         self.dry_run = dry_run
         self.home = Path(home) if home is not None else Path.home()
         self.env = dict(os.environ if env is None else env)
+        if platform == 'termux':
+            # Legacy Codex's launcher exports its private libc++ to all children.
+            # Native Termux tools must use the system library instead.
+            prefix = self.env.get('PREFIX', '/data/data/com.termux/files/usr')
+            legacy_lib = prefix + '/lib/node_modules/@mmmbuto/codex-cli-termux/bin'
+            entries = [entry for entry in self.env.get('LD_LIBRARY_PATH', '').split(':')
+                       if entry and entry.rstrip('/') != legacy_lib]
+            if entries:
+                self.env['LD_LIBRARY_PATH'] = ':'.join(entries)
+            else:
+                self.env.pop('LD_LIBRARY_PATH', None)
         if platform == 'ish':
             self.env.update(DOTFILES_PLATFORM='ish', DOTFILES_HOME=str(self.repo))
         self.env['PYTHONUTF8'] = '1'

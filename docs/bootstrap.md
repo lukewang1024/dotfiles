@@ -151,6 +151,68 @@ installation completion, not that every preference took effect. The system's
 write access. Granting terminal privacy permissions or applying settings
 manually remains necessary for those protected preferences.
 
+## Agent CLI installers
+
+`core` includes Antigravity CLI (`agy`), the Hakimi CLI patch tool, OpenCode,
+and Pi on macOS, Debian, Arch, Windows, and Termux. They can also be installed
+individually:
+
+```sh
+./init run pkg install_agy
+./init run pkg install_agy_hakimi_patch
+./init run pkg install_opencode
+./init run pkg install_pi
+```
+
+Antigravity uses Google's native installer. OpenCode uses official standalone downloads on Windows, macOS, and Linux,
+and the Android package on Termux. Pi uses its upstream pnpm package with
+lifecycle scripts disabled; `PI_CODING_AGENT_DIR` points to `$XDG_DATA_HOME/pi/agent`.
+Existing `~/.pi` data is preserved, but is not migrated automatically. iSH and
+Cygwin skip these installers because compatible native runtimes are not provided
+by this flow. Installers verify the resulting commands with `--version`.
+
+Hakimi installs only the standalone Python CLI patch tool from
+[antigravity-hakimi](https://github.com/cli117/antigravity-hakimi), exposed as
+`agy-hakimi-patch`. This does not build the macOS desktop app or modify AGY.
+To explicitly apply it to the bootstrap-installed AGY binary:
+
+```sh
+./init run pkg apply_agy_hakimi_patch
+```
+
+Upstream supports macOS ARM64 and Linux x86-64/ARM64 ELF binaries. On
+2026-12-21, the Termux Android ARM64 acceptance test passed against official
+AGY 1.6.1: dry-run left the test binary unchanged, applying the patch changed
+its hash, the patched binary ran `--version` and `--help` successfully, and
+reapplying the patch was idempotent. Testing used a disposable binary copy;
+the installed AGY remained unchanged. This verifies local patch/startup
+compatibility, not account eligibility, login, or online model access.
+Native Windows skips the patch task; it is not a PE patcher.
+
+Termux OpenCode/Pi acceptance on 2026-12-21 passed: OpenCode 2.6.6 and Pi
+1.10.0 both reported their versions, printed help, rendered their interactive
+interfaces, and exited cleanly. OpenCode used `--standalone`; Pi used
+`--no-session --no-tools`. Pi has no model provider configured, so online
+inference was not tested. The Pi task prepares OpenSSL/npm/Git, preserves an
+existing Node installation, and bootstraps pnpm 10's JavaScript CLI (the pnpm 12
+native installer failed on Android). New Node installations require current
+OpenSSL; the package manager retains OpenSSL 3 compatibility libraries and local
+configuration. The Termux context removes only the inherited private library
+path from the legacy npm Codex launcher, preserving unrelated library paths.
+OpenCode refreshes package indexes before installing its Android package.
+
+Windows uses the same Python tasks, logs, dry-run mechanism, and task registry.
+`init.ps1` is only the source/runtime launcher: it prepares Scoop/Git/Python
+when needed, handles bootstrap proxy settings, and forwards arguments and exit
+status to `bootstrap/main.py`. Keep provisioning changes in Python. With an
+existing Python 3.10+ runtime and complete checkout, it can be bypassed:
+
+```powershell
+python -B bootstrap/main.py core
+.\init.ps1 run pkg install_agy
+.\init.ps1 --dry-run --json --platform windows core
+```
+
 ## Interactive SSH device commands
 
 ```sh
