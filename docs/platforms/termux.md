@@ -66,8 +66,11 @@ connection asks you to compare the certificate SHA-256 shown by the app and
 Termux before trusting it. One saved passphrase can unlock multiple keys that
 share it; keys with a different passphrase cannot use that saved secret.
 
-Machine Fabric v0.1.33 publishes an Android aarch64 runtime. To install it from
-the pinned release, provide the release CDN root explicitly:
+Machine Fabric is optional in Termux `core`: if it is absent and no release
+configuration is supplied, setup continues and reports how to install it.
+An existing installation is checked. Machine Fabric v0.1.33 publishes an
+Android aarch64 runtime. To install it from the pinned release, provide the
+release CDN root explicitly:
 
 ```sh
 MACHINE_FABRIC_VERSION=0.1.33 \

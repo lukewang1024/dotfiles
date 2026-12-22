@@ -244,7 +244,9 @@ install or reconcile the multi-machine topology. The dotfiles entrypoint only
 installs the local runtime when `MACHINE_FABRIC_VERSION` and
 `MACHINE_FABRIC_RELEASE_BASE_URL` are set; otherwise it verifies an existing
 `machine-fabric` installation. Machine Fabric v0.1.33 also supports Termux on
-Android aarch64 through the same pinned installer path.
+Android aarch64 through the same pinned installer path. Termux `core` skips it
+with a note when it is absent and no release configuration is supplied;
+`./init machine-fabric` requires an installation or release configuration.
 
 For example:
 
