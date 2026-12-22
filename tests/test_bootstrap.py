@@ -519,6 +519,45 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('machine-fabric/main/scripts/install-from-release.sh', downloads[0]['url'])
         self.assertEqual(commands[0]['argv'][-1], '0.1.33')
 
+    def test_termux_core_handles_optional_machine_fabric(self):
+        for dry in (False, True):
+            for installed in (False, True):
+                with self.subTest(dry=dry, installed=installed):
+                    c = self.context('termux', dry=dry)
+                    c.env.pop('MACHINE_FABRIC_VERSION', None)
+                    c.env.pop('MACHINE_FABRIC_RELEASE_BASE_URL', None)
+                    for name in ('install_termux_core_packages', 'termux_default_shell_setup', 'zinit_install',
+                                 'termux_basic_setup', 'tmux_plugins_setup', 'termux_theme_service_setup',
+                                 'agent_team_setup', 'vim_plugins_setup', 'termux_ssh_setup', 'install_agent_cli_tools'):
+                        c.tasks[name] = lambda ctx: None
+                    with patch.object(c, 'exists', side_effect=lambda name: installed if name == 'machine-fabric' else False), \
+                         patch.object(c, 'command') as command:
+                        c.task('prepare_termux_env', 'core')
+                    status_calls = [call for call in command.call_args_list
+                                    if call.args == ('machine-fabric', 'status')]
+                    self.assertEqual(bool(status_calls), installed)
+                    notes = [e['text'] for e in c.events if e['kind'] == 'note']
+                    self.assertEqual(any('Machine Fabric is not installed' in note for note in notes), not installed)
+
+    def test_machine_fabric_missing_or_incomplete_configuration_fails_when_requested(self):
+        for mode, version, base_url in (('required', '', ''), ('optional', '1.0', ''),
+                                        ('optional', '', 'https://example.invalid/fabric')):
+            with self.subTest(mode=mode, version=version, base_url=base_url):
+                c = self.context('termux', dry=False)
+                c.env['MACHINE_FABRIC_VERSION'] = version
+                c.env['MACHINE_FABRIC_RELEASE_BASE_URL'] = base_url
+                with patch.object(c, 'exists', return_value=False), self.assertRaises(Failure):
+                    c.task('setup_machine_fabric', mode)
+
+    def test_termux_core_propagates_machine_fabric_status_failure(self):
+        c = self.context('termux', dry=False)
+        c.env.pop('MACHINE_FABRIC_VERSION', None)
+        c.env.pop('MACHINE_FABRIC_RELEASE_BASE_URL', None)
+        with patch.object(c, 'exists', return_value=True), \
+             patch.object(c, 'command', side_effect=Failure('unhealthy')), \
+             self.assertRaisesRegex(Failure, 'unhealthy'):
+            c.task('setup_machine_fabric', 'optional')
+
     def test_windows_plan_contains_real_package_sets_and_no_unix_installer(self):
         c = self.context('windows')
         for name, args in select_tasks('windows', 'all', []):

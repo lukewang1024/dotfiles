@@ -611,12 +611,13 @@ def prepare_termux_env(c, mode='core'):
         c.command('tmux-agent-workbench', 'client', 'setup', 'termux')
     else:
         c.note('tmux-agent-workbench unavailable; mobile notifications are not configured')
-    sequence(c, 'vim_plugins_setup', 'termux_ssh_setup', 'install_agent_cli_tools', 'setup_machine_fabric')
+    sequence(c, 'vim_plugins_setup', 'termux_ssh_setup', 'install_agent_cli_tools')
+    c.task('setup_machine_fabric', 'optional')
     c.note('Optional fingerprint SSH unlock: ./init ssh-biometric')
 
 
 @task()
-def setup_machine_fabric(c):
+def setup_machine_fabric(c, mode='required'):
     """Install or verify the local Machine Fabric runtime.
 
     Peer topology is intentionally owned by Machine Fabric's bootstrap-fabric
@@ -625,7 +626,13 @@ def setup_machine_fabric(c):
     """
     version = c.env.get('MACHINE_FABRIC_VERSION', '')
     base_url = c.env.get('MACHINE_FABRIC_RELEASE_BASE_URL', '')
+    if base_url and not version:
+        raise Failure('MACHINE_FABRIC_VERSION is required when installing machine-fabric')
     if not version:
+        if mode == 'optional' and not c.exists('machine-fabric'):
+            c.note('Machine Fabric is not installed; set MACHINE_FABRIC_VERSION and '
+                   'MACHINE_FABRIC_RELEASE_BASE_URL to install it with ./init machine-fabric')
+            return
         if c.dry_run:
             c.command('machine-fabric', 'status')
             return
