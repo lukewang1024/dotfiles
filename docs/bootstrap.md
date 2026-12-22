@@ -154,7 +154,7 @@ manually remains necessary for those protected preferences.
 ## Agent CLI installers
 
 `core` includes Antigravity CLI (`agy`), the Hakimi CLI patch tool, OpenCode,
-and Pi on macOS, Debian, Arch, Windows, and Termux. They can also be installed
+Pi, and DeepSeek Harness (`dsh`) on macOS, Debian, Arch, Windows, and Termux. They can also be installed
 individually:
 
 ```sh
@@ -162,6 +162,7 @@ individually:
 ./init run pkg install_agy_hakimi_patch
 ./init run pkg install_opencode
 ./init run pkg install_pi
+./init run pkg install_dsh
 ```
 
 Antigravity uses Google's native installer. OpenCode uses official standalone downloads on Windows, macOS, and Linux,
@@ -170,6 +171,15 @@ lifecycle scripts disabled; `PI_CODING_AGENT_DIR` points to `$XDG_DATA_HOME/pi/a
 Existing `~/.pi` data is preserved, but is not migrated automatically. iSH and
 Cygwin skip these installers because compatible native runtimes are not provided
 by this flow. Installers verify the resulting commands with `--version`.
+
+DeepSeek Harness uses the pinned npm package `@deepseek-ai/dsh@0.3.0-rc.4`
+through pnpm, with dependency lifecycle scripts disabled. `DSH_HOME` defaults to
+`$XDG_DATA_HOME/dsh`; existing `~/.dsh` data is not migrated. On Android arm64,
+the installer builds missing Node addons, enables kernel flock and atomic
+exclusive session publication, compiles the PTY addon, and installs sharp's
+WebAssembly fallback. It tests these capabilities locally. The addon sources
+and package versions are pinned; unsupported versions fail the install instead
+of applying an unverified patch. This does not configure a model or credentials.
 
 Hakimi installs only the standalone Python CLI patch tool from
 [antigravity-hakimi](https://github.com/cli117/antigravity-hakimi), exposed as
