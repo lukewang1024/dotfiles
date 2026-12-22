@@ -607,6 +607,22 @@ class BootstrapTests(unittest.TestCase):
         self.assertEqual(c.env['LD_LIBRARY_PATH'], '/custom/lib:/other/lib')
         self.assertIn('@mmmbuto', inherited['LD_LIBRARY_PATH'])
 
+    def test_dsh_home_default_matches_shell_and_preserves_override(self):
+        for value in (None, '', str(self.home / 'custom-dsh')):
+            with self.subTest(value=value):
+                env = dict(self.env)
+                if value is None:
+                    env.pop('DSH_HOME', None)
+                else:
+                    env['DSH_HOME'] = value
+                c = Context(ROOT, 'termux', home=self.home, env=env, dry_run=True)
+                expected = value or str(self.home / 'data/dsh')
+                self.assertEqual(c.env['DSH_HOME'], expected)
+                shell = subprocess.run(['sh', '-c', '. "$1/config/sh/xdg-ninja-patch.sh"; printf "%s" "$DSH_HOME"',
+                                        'test', str(ROOT)], env=dict(env, config_dir=str(ROOT / 'config')),
+                                       capture_output=True, text=True, check=True)
+                self.assertEqual(shell.stdout, expected)
+
     def test_termux_pnpm_uses_js_cli_and_pi_preserves_existing_node(self):
         c = self.context('termux')
         with patch.object(c, 'exists', side_effect=lambda name: name == 'node'):

@@ -232,6 +232,11 @@ class Context:
         # Reuse the declarative exports used by login shells, without sourcing
         # shell code. Only literal variable interpolation is accepted.
         for line in (self.repo / 'config/sh/xdg-ninja-patch.sh').read_text(encoding='utf-8').splitlines():
+            default = re.fullmatch(r'export (\w+)="\$\{\1:-([^}]*)\}"', line)
+            if default:
+                if not self.env.get(default[1]):
+                    self.env[default[1]] = self.expand(default[2])
+                continue
             match = re.fullmatch(r'export (\w+)="([^"]*)"', line)
             if match and match[1] != 'XAUTHORITY':
                 self.env.setdefault(match[1], self.expand(match[2]))
