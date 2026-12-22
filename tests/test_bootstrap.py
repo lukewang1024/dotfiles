@@ -540,11 +540,13 @@ class BootstrapTests(unittest.TestCase):
                 for name, args in select_tasks(platform, 'core', []):
                     c.task(name, *args)
                 tasks = [e['name'] for e in c.events if e['kind'] == 'task']
-                for name in ('install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi'):
+                for name in ('install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi', 'install_dsh'):
                     self.assertIn(name, tasks)
                 commands = [e['argv'] for e in c.events if e['kind'] == 'command']
                 self.assertFalse(any('--in-place' in argv for argv in commands))
                 self.assertTrue(any('@earendil-works/pi-coding-agent' in argv and '--ignore-scripts' in argv
+                                    for argv in commands))
+                self.assertTrue(any('@deepseek-ai/dsh@0.3.0-rc.4' in argv and '--ignore-scripts' in argv
                                     for argv in commands))
 
     def test_windows_agent_installers_use_native_commands(self):
@@ -584,6 +586,14 @@ class BootstrapTests(unittest.TestCase):
         commands = [e['argv'] for e in c.events if e['kind'] == 'command']
         self.assertIn(['pkg', 'install', '-y', 'opencode'], commands)
         self.assertFalse(any(argv[0] == 'pnpm' for argv in commands))
+
+    def test_termux_dsh_builds_missing_android_addon(self):
+        c = self.context('termux')
+        c.task('install_dsh')
+        commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+        self.assertIn(['sh', str(ROOT / 'util/agent/dsh-termux-native')], commands)
+        self.assertIn(['dsh', '--version'], commands)
+        self.assertTrue(any('@img/sharp-wasm32@0.35.5' in argv for argv in commands))
 
     def test_hakimi_install_creates_working_launcher_without_applying_patch(self):
         c = self.context('debian', dry=False)

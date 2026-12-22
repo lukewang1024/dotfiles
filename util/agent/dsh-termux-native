@@ -1,0 +1,152 @@
+#!/bin/sh
+set -eu
+
+# The published addon lacks an Android build. Build the pinned upstream source
+# in the cache; keep the patch local to that checkout, not the Node installation.
+revision=a58d3599a2e551d7d706d1ff796c9fd4bbaff63c
+work=${XDG_CACHE_HOME:-"$HOME/.cache"}/dotfiles/dsh-native-$revision
+pnpm_root=$(pnpm root -g)
+package=$(node -p "require.resolve('node-addon-require-builtin/package.json', {paths: [require('fs').realpathSync(process.argv[1])]})" "$pnpm_root/@deepseek-ai/dsh")
+addon=$(dirname "$package")
+version=$(node -p "require(process.argv[1]).version" "$package")
+[ "$version" = 0.1.10 ] || { printf '%s\n' 'Unsupported DSH native addon version' >&2; exit 1; }
+target=$addon/build/napi/napi-v9-android-arm64/require_builtin.node
+
+verify() {
+  node -e "const a = require(process.argv[1]); if (typeof a.requireBuiltin('internal/modules/esm/loader').getOrInitializeCascadedLoader !== 'function') process.exit(1)" "$addon"
+}
+[ "$(node -p 'process.platform + "-" + process.arch')" = android-arm64 ] || {
+  printf '%s\n' 'DSH native build supports Android arm64 only' >&2; exit 1;
+}
+if [ ! -f "$target" ] || ! verify; then
+if [ ! -d "$work/.git" ]; then
+  mkdir -p "$(dirname "$work")"
+  git clone https://github.com/deepseek-ai/dsh-node-addon-require-builtin.git "$work"
+fi
+[ "$(git -C "$work" rev-parse HEAD)" = "$revision" ] || git -C "$work" checkout --detach "$revision"
+python3 - "$work/scripts/build.ts" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); text = p.read_text()
+old = "if (process.platform === 'linux') {\n    return ['-shared', '-fPIC', '-pthread', ...args];"
+new = "if (process.platform === 'linux' || process.platform === 'android') {\n    return ['-shared', '-fPIC', '-pthread', ...args];"
+if old in text:
+    p.write_text(text.replace(old, new, 1))
+elif new not in text:
+    raise SystemExit('unrecognized native addon build script')
+PY
+(cd "$work" && pnpm install --ignore-scripts --config.manage-package-manager-versions=false --config.pmOnFail=ignore && NARB_PRODUCT=require-builtin pnpm build)
+mkdir -p "$(dirname "$target")"
+cp "$work/packages/require-builtin/entry/build/napi/napi-v9-android-arm64/require_builtin.node" "$target"
+verify
+fi
+
+# Build the official flock implementation and use renameat2(RENAME_NOREPLACE)
+# for durable, exclusive session publication where Android forbids hard links.
+resolve_package() {
+  node -p "require.resolve(process.argv[2] + '/package.json', {paths: [require('fs').realpathSync(process.argv[1])]})" "$pnpm_root/@deepseek-ai/dsh" "$1"
+}
+system_package=$(resolve_package @deepseek-ai/node-addon-system)
+session_package=$(resolve_package @deepseek-ai/dsh-session-persistence-jsonl)
+[ "$(node -p 'require(process.argv[1]).version' "$system_package")" = 0.1.2 ] || { printf '%s\n' 'Unsupported DSH flock addon version' >&2; exit 1; }
+[ "$(node -p 'require(process.argv[1]).version' "$session_package")" = 0.3.0-rc.4 ] || { printf '%s\n' 'Unsupported DSH session persistence version' >&2; exit 1; }
+system_dir=$(dirname "$system_package")
+session_dir=$(dirname "$session_package")
+script_dir=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
+clang -shared -fPIC -I"${PREFIX:?}/include/node" -DNAPI_VERSION=8 -o "$system_dir/lib/system-android.node" "$system_dir/src/flock.c"
+clang -shared -fPIC -I"$PREFIX/include/node" -DNAPI_VERSION=8 -o "$session_dir/lib/publish-android.node" "$script_dir/dsh-android-publish.c"
+python3 - "$system_dir/lib/flock.js" "$session_dir/lib/index.js" <<'PY'
+from pathlib import Path
+import sys
+flock = Path(sys.argv[1]); text = flock.read_text()
+old = '    const { platform, arch } = process;\n'
+new = old + "    if (platform === 'android' && arch === 'arm64') {\n        binding = createRequire(import.meta.url)('./system-android.node');\n        return binding;\n    }\n"
+if new not in text:
+    if text.count(old) != 1: raise SystemExit('unrecognized DSH flock loader')
+    flock.write_text(text.replace(old, new, 1))
+
+session = Path(sys.argv[2]); text = session.read_text()
+old_import = 'import { validateSessionLog } from "@deepseek-ai/dsh-session-store";\n'
+new_import = old_import + '''import { createRequire as dshAndroidRequire } from "node:module";
+import { getSystemErrorName as dshAndroidErrorName } from "node:util";
+async function dshAndroidPublish(source, target) {
+  const errno = dshAndroidRequire(import.meta.url)("./publish-android.node").publish(source, target);
+  if (errno) {
+    const code = dshAndroidErrorName(-errno);
+    throw Object.assign(new Error(`${code}: renameat2 failed`), { code, errno, syscall: "renameat2" });
+  }
+}
+'''
+if new_import not in text:
+    if text.count(old_import) != 1: raise SystemExit('unrecognized DSH persistence imports')
+    text = text.replace(old_import, new_import, 1)
+for old, new in (
+    ('await internals.fs.link(staged, currentPath);', 'if (process.platform === "android") await dshAndroidPublish(staged, currentPath); else await internals.fs.link(staged, currentPath);'),
+    ('await link(tmp, finalPath);', 'if (process.platform === "android") await dshAndroidPublish(tmp, finalPath); else await link(tmp, finalPath);'),
+    ('if (published && internals.platform === "win32") staged = {', 'if (published && (internals.platform === "win32" || process.platform === "android")) staged = {'),
+):
+    if new not in text:
+        if text.count(old) != 1: raise SystemExit('unrecognized DSH session publication')
+        text = text.replace(old, new, 1)
+session.write_text(text)
+PY
+node --input-type=module - "$system_dir" "$session_dir" <<'JS'
+import { open, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const system = process.argv[2], session = process.argv[3];
+const { tryLockExclusive } = await import(pathToFileURL(join(system, 'lib/flock.js')));
+const publish = createRequire(import.meta.url)(join(session, 'lib/publish-android.node')).publish;
+const dir = await mkdtemp(join(tmpdir(), 'dsh-native-check-'));
+try {
+  const source = join(dir, 'source'), target = join(dir, 'target'), lock = join(dir, 'lock');
+  await writeFile(source, 'new'); await writeFile(target, 'existing');
+  if (publish(source, target) !== 17 || await readFile(target, 'utf8') !== 'existing') throw Error('exclusive publish collision check failed');
+  await rm(target);
+  if (publish(source, target) !== 0 || await readFile(target, 'utf8') !== 'new') throw Error('exclusive publish check failed');
+  const a = await open(lock, 'w+'), b = await open(lock, 'r+');
+  try {
+    await tryLockExclusive(a.fd);
+    let blocked = false;
+    try { await tryLockExclusive(b.fd); } catch (error) { blocked = error.code === 'EAGAIN' || error.code === 'EWOULDBLOCK'; }
+    if (!blocked) throw Error('flock contention check failed');
+  } finally { await a.close(); await b.close(); }
+} finally { await rm(dir, { recursive: true, force: true }); }
+JS
+
+# Compile the shipped PTY addon against Termux's Node headers.
+pty_package=$(resolve_package node-pty)
+[ "$(node -p 'require(process.argv[1]).version' "$pty_package")" = 1.2.0-beta.15 ] || { printf '%s\n' 'Unsupported DSH PTY version' >&2; exit 1; }
+pty_dir=$(dirname "$pty_package")
+if ! node -e 'require(process.argv[1])' "$pty_dir" >/dev/null 2>&1; then
+  gyp=$PREFIX/lib/node_modules/npm/node_modules/node-gyp/bin/node-gyp.js
+  [ -f "$gyp" ] && [ -f "$PREFIX/include/node/node.h" ] || { printf '%s\n' 'Node build tools or headers are missing' >&2; exit 1; }
+  (cd "$pty_dir" && node "$gyp" rebuild --nodedir "$PREFIX")
+fi
+node - "$pty_dir" <<'JS'
+const pty = require(process.argv[2]);
+const child = pty.spawn(process.env.PREFIX + '/bin/sh', ['-c', 'printf dsh_pty_ok'],
+  { name: 'xterm', cols: 80, rows: 24, cwd: require('node:os').tmpdir(), env: process.env });
+let text = '';
+const timer = setTimeout(() => { child.kill(); process.exit(1); }, 10000);
+child.onData((data) => { text += data; });
+child.onExit(({ exitCode }) => { clearTimeout(timer); if (exitCode || !text.includes('dsh_pty_ok')) process.exitCode = 1; });
+JS
+
+# sharp does not publish Android binaries; its upstream WebAssembly fallback
+# can be installed without a native image-processing build.
+sharp_dir=$(node -p "require('path').dirname(require('path').dirname(require.resolve('sharp', {paths: [require('fs').realpathSync(process.argv[1])]})))" "$pnpm_root/@deepseek-ai/dsh")
+[ "$(node -p 'require(process.argv[1]).version' "$sharp_dir/package.json")" = 0.35.5 ] || { printf '%s\n' 'Unsupported DSH sharp version' >&2; exit 1; }
+wasm=$pnpm_root/@img/sharp-wasm32
+[ "$(node -p 'require(process.argv[1]).version' "$wasm/package.json")" = 0.35.5 ] || { printf '%s\n' 'Missing DSH sharp WebAssembly package' >&2; exit 1; }
+mkdir -p "$sharp_dir/node_modules/@img"
+wasm_link=$sharp_dir/node_modules/@img/sharp-wasm32
+if [ ! -e "$wasm_link" ] && [ ! -L "$wasm_link" ]; then ln -s "$wasm" "$wasm_link"; fi
+node - "$sharp_dir" <<'JS'
+const sharp = require(process.argv[2]);
+sharp({create: {width: 2, height: 2, channels: 3, background: '#f00'}}).png().toBuffer()
+  .then((data) => { if (!data.length) process.exitCode = 1; })
+  .catch((error) => { console.error(error); process.exitCode = 1; });
+JS

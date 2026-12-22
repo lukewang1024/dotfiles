@@ -676,7 +676,7 @@ def install_ai_agent_tools(c):
 
 @task()
 def install_agent_cli_tools(c):
-    sequence(c, 'install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi')
+    sequence(c, 'install_agy', 'install_agy_hakimi_patch', 'install_opencode', 'install_pi', 'install_dsh')
 
 
 @task()
@@ -770,6 +770,26 @@ def install_pi(c):
     c.task('install_pnpm')
     c.command('pnpm', 'add', '-g', '--ignore-scripts', '@earendil-works/pi-coding-agent')
     c.command('pi', '--version')
+
+
+@task()
+def install_dsh(c):
+    if c.platform in ('ish', 'cygwin'):
+        raise Skip('DeepSeek Harness requires a supported Node.js runtime')
+    if c.platform == 'termux':
+        c.command('pkg', 'update', '-y')
+        deps = ['openssl', 'npm', 'git', 'clang', 'make', 'python']
+        if not c.exists('node'):
+            deps.insert(0, 'nodejs-lts')
+        c.command('pkg', 'install', '-y', '-o', 'Dpkg::Options::=--force-confold', *deps)
+    c.task('install_pnpm')
+    packages = ['@deepseek-ai/dsh@0.3.0-rc.4']
+    if c.platform == 'termux':
+        packages.append('@img/sharp-wasm32@0.35.5')
+    c.command('pnpm', 'add', '-g', '--ignore-scripts', *packages)
+    if c.platform == 'termux':
+        c.command('sh', c.repo / 'util/agent/dsh-termux-native')
+    c.command('dsh', '--version')
 
 
 @task()

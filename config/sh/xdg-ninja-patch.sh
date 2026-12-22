@@ -13,6 +13,9 @@ export CARGO_HOME="$XDG_DATA_HOME/cargo"
 # docker
 export DOCKER_CONFIG="$XDG_CONFIG_HOME/docker"
 
+# DeepSeek Harness keeps its profiles and sessions under one data directory.
+export DSH_HOME="${DSH_HOME:-$XDG_DATA_HOME/dsh}"
+
 # easyocr
 export EASYOCR_MODULE_PATH="$XDG_CONFIG_HOME/EasyOCR"
 
