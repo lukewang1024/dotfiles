@@ -187,6 +187,17 @@ _agent_run_and_remember() {
         "select id from session where directory = '$escaped_cwd' and time_updated >= $((marker_mtime * 1000)) order by time_updated desc limit 1;" \
         2>/dev/null)
       ;;
+    agy)
+      local agy_dir="${ANTIGRAVITY_APP_DATA_DIR:-$HOME/.gemini/antigravity-cli}/conversations"
+      if [ -d "$agy_dir" ]; then
+        local agy_newest
+        agy_newest=$(find "$agy_dir" -maxdepth 1 -type f -name '*.db' -newer "$marker" -print 2>/dev/null | \
+          while IFS= read -r f; do
+            printf '%s\t%s\n' "$(_agent_stat_time mtime "$f")" "$f"
+          done | sort -rn | head -n 1 | cut -f2-)
+        [ -n "$agy_newest" ] && session_id=$(basename "$agy_newest" .db)
+      fi
+      ;;
     *)
       session_id=$(_agent_session_id_from_jsonl "$session_root" "$marker" "$session_cwd")
       ;;
@@ -197,7 +208,7 @@ _agent_run_and_remember() {
   return "$exit_status"
 }
 
-unalias codex codex-yolo codex-budget codex-expert codex-team codex-team-budget codex-team-expert claude traex traex-budget opencode 2>/dev/null
+unalias codex codex-yolo codex-budget codex-expert codex-team codex-team-budget codex-team-expert claude traex traex-budget opencode opencode-yolo opencode-team agy agy-yolo agy-team pi pi-yolo pi-team 2>/dev/null
 unfunction codex-budget codex-expert codex-team-budget codex-team-expert 2>/dev/null
 _agent_codex_run() {
   local executable=$1 command_name=$2
@@ -297,4 +308,78 @@ opencode() {
     set -- --auto "$@"
   fi
   _agent_run_and_remember opencode opencode 'opencode --auto --session' '' "$@"
+}
+opencode-yolo() {
+  if whence -p opencode-yolo >/dev/null 2>&1; then
+    _agent_run_and_remember opencode opencode-yolo 'opencode-yolo --session' '' "$@"
+  else
+    opencode "$@"
+  fi
+}
+opencode-team() {
+  _agent_run_and_remember opencode opencode-team 'opencode-team --session' '' "$@"
+}
+_agent_agy_is_subcommand() {
+  case "$1" in
+    acp|agent|agents|changelog|conversations|help|install|login|logout|mcp|mic-serve|models|plugin|plugins|remote-control|update|usage)
+      return 0
+      ;;
+  esac
+  return 1
+}
+agy() {
+  local arg permission_mode=yolo is_subcommand=0 resume_prefix='agy --dangerously-skip-permissions --resume'
+  if [ $# -gt 0 ] && _agent_agy_is_subcommand "$1"; then
+    is_subcommand=1
+    permission_mode=explicit
+  fi
+  for arg in "$@"; do
+    case "$arg" in
+      --)
+        break
+        ;;
+      -h|--help|--version)
+        permission_mode=explicit
+        ;;
+      --dangerously-skip-permissions)
+        permission_mode=explicit
+        resume_prefix='agy --dangerously-skip-permissions --resume'
+        ;;
+      --mode|--mode=*|--sandbox)
+        permission_mode=explicit
+        resume_prefix='agy --resume'
+        ;;
+    esac
+  done
+  if [ "$permission_mode" = yolo ]; then
+    set -- --dangerously-skip-permissions "$@"
+  fi
+  if [ "$is_subcommand" -eq 1 ]; then
+    command agy "$@"
+    return $?
+  fi
+  _agent_run_and_remember agy agy "$resume_prefix" '' "$@"
+}
+agy-yolo() {
+  if whence -p agy-yolo >/dev/null 2>&1; then
+    _agent_run_and_remember agy agy-yolo 'agy-yolo --resume' '' "$@"
+  else
+    agy --dangerously-skip-permissions "$@"
+  fi
+}
+agy-team() {
+  _agent_run_and_remember agy agy-team 'agy-team --resume' '' "$@"
+}
+pi() {
+  _agent_run_and_remember pi pi 'pi --session' "$HOME/.pi/agent/sessions" "$@"
+}
+pi-yolo() {
+  if whence -p pi-yolo >/dev/null 2>&1; then
+    _agent_run_and_remember pi pi-yolo 'pi-yolo --session' "$HOME/.pi/agent/sessions" "$@"
+  else
+    pi "$@"
+  fi
+}
+pi-team() {
+  _agent_run_and_remember pi pi-team 'pi-team --session' "$HOME/.pi/agent/sessions" "$@"
 }

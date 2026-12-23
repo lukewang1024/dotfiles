@@ -45,6 +45,8 @@ class AgentResumeHistoryTest(unittest.TestCase):
             ("traex", ["hello world"]),
             ("traex-budget", ["hello world"]),
             ("opencode", ["--auto", "hello world"]),
+            ("agy", ["--dangerously-skip-permissions", "hello world"]),
+            ("pi", ["hello world"]),
         ]:
             with self.subTest(command=command), tempfile.TemporaryDirectory() as directory:
                 child = Path(directory) / command
@@ -60,6 +62,52 @@ class AgentResumeHistoryTest(unittest.TestCase):
                 ], text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(), [str(child), *expected])
+
+    def test_agy_default_yolo_respects_explicit_mode_subcommands_and_shortcuts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            agy_bin = Path(directory) / "agy"
+            agy_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+            agy_bin.chmod(0o755)
+            # Explicit --mode skips default --dangerously-skip-permissions
+            result = subprocess.run([
+                shutil.which("zsh"), "-f", "-c",
+                'source "$1"; path=("$2" $path); agy --mode plan "hi"',
+                "test", str(SCRIPT), directory,
+            ], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [str(agy_bin), "--mode", "plan", "hi"])
+            # Subcommand does not inject --dangerously-skip-permissions
+            result = subprocess.run([
+                shutil.which("zsh"), "-f", "-c",
+                'source "$1"; path=("$2" $path); agy models',
+                "test", str(SCRIPT), directory,
+            ], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [str(agy_bin), "models"])
+            # agy-yolo falls back to agy --dangerously-skip-permissions when no binary exists
+            result = subprocess.run([
+                shutil.which("zsh"), "-f", "-c",
+                'source "$1"; path=("$2" /bin /usr/bin); agy-yolo "hi"',
+                "test", str(SCRIPT), directory,
+            ], text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [str(agy_bin), "--dangerously-skip-permissions", "hi"],
+            )
+            # When agy-yolo/agy-team/pi-yolo/pi-team/opencode-yolo/opencode-team exist in PATH, run them
+            for shortcut in ["agy-yolo", "agy-team", "pi-yolo", "pi-team", "opencode-yolo", "opencode-team"]:
+                with self.subTest(shortcut=shortcut):
+                    cmd_bin = Path(directory) / shortcut
+                    cmd_bin.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+                    cmd_bin.chmod(0o755)
+                    result = subprocess.run([
+                        shutil.which("zsh"), "-f", "-c",
+                        'source "$1"; path=("$2" $path); "$3" "hello"',
+                        "test", str(SCRIPT), directory, shortcut,
+                    ], text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), [str(cmd_bin), "hello"])
 
     def test_missing_command_returns_127_before_starting_session(self):
         result = subprocess.run([
