@@ -2242,11 +2242,12 @@
       "pkgs": [
         [
           "ag",
+          "bind",
           "delta",
           "fd",
           "fx",
           "fzf",
-          "git",
+          "git-with-openssh",
           "gow",
           "jq",
           "lf",
