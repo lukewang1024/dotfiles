@@ -34,21 +34,31 @@ files.
 
 ## Quick start
 
-The Unix entrypoint expects the checkout at `${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles`:
+On macOS, Linux, WSL, Termux, iSH, ChromeOS Linux, and Cygwin, start with the
+POSIX bootstrap. It requires `curl` and a POSIX `sh`, installs Git when a
+supported package manager can provide it, clones or fast-forward updates the
+checkout under your XDG config directory, and runs `core` by default:
 
 ```sh
-git clone https://github.com/lukewang1024/dotfiles "${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles"
-"${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/init" core
+curl -fsSL https://raw.githubusercontent.com/lukewang1024/dotfiles/main/bootstrap.sh | sh -s --
 ```
 
-The platform is detected automatically. A mode is required.
+Pass a mode after `--` to select another flow:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lukewang1024/dotfiles/main/bootstrap.sh | sh -s -- all
+```
+
+On Cygwin, install Git with Cygwin Setup first. Native Windows and WSL-only
+setup use the PowerShell commands in the [Windows guide](docs/platforms/windows.md).
 
 ### One bootstrap implementation
 
-`init` (POSIX sh) and `init.ps1` (PowerShell 5.1/7) only locate the checkout,
-prepare Python if necessary, and forward arguments and the exit code. All
-provisioning and reporting run through `bootstrap/main.py`, using Python 3.10+
-and the standard library. No Python packages need to be installed.
+`bootstrap.sh` prepares a POSIX checkout and runs `init`; `init` (POSIX sh) and
+`init.ps1` (PowerShell 5.1/7) locate the source, prepare Python if necessary,
+and forward arguments and the exit code. All provisioning and reporting run
+through `bootstrap/main.py`, using Python 3.10+ and the standard library. No
+Python packages need to be installed.
 
 Unix launchers reuse an existing Python when available, then install the latest
 managed Python with uv when needed. Windows first installs Scoop and uses
@@ -328,7 +338,8 @@ the top level of `$HOME`.
 
 | Path | Responsibility |
 | --- | --- |
-| `init`, `init.ps1` | Unix-like and Windows entrypoints |
+| `bootstrap.sh` | POSIX one-line bootstrap; defaults to `core` |
+| `init`, `init.ps1` | Unix-like and Windows provisioning entrypoints |
 | `setup-wsl.ps1` | Windows launcher for a WSL-only checkout and initialization |
 | `bootstrap/` | Package sets, setup functions, and platform defaults |
 | `config/` | Tracked source-of-truth configuration |
