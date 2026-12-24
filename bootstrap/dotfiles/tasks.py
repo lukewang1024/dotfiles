@@ -179,6 +179,9 @@ def install(c, manager, values, *flags):
 
 @task('basic_env_setup')
 def basic(c):
+    # Install the UTF-8 locale before linking shell configs that select it.
+    if c.platform == 'debian':
+        c.task('fix_locale')
     sequence(c, 'xdg_dir_create', 'profile_setup', 'zsh_config_setup', 'ssh_setup', 'tmux_config_setup')
     c.task('git_setup', 'configure-only')
     sequence(c, 'tig_setup', 'npm_setup', 'pnpm_config_setup', 'python_setup', 'vim_config_setup')
@@ -426,7 +429,7 @@ def tmux_plugins_setup(c):
 @task()
 def workbench_setup(c):
     wb = c.data / 'tmux/plugins/tmux-agent-workbench'
-    c.sync_repo(wb, 'https://github.com/lukewang1024/tmux-agent-workbench.git')
+    c.sync_repo(wb, 'https://github.com/lukewang1024/tmux-agent-workbench.git', branch='main')
     c.command(wb / 'install', c.bin)
     # A missing core must fail initialization, rather than leave broken bindings.
     c.command(c.bin / 'tmux-agent-workbench', '--version')
@@ -733,7 +736,7 @@ def install_opencode(c):
         os_name = 'windows' if windows else ('darwin' if c.platform == 'macos' else 'linux')
         # Baseline builds avoid requiring AVX2 on older x64 machines.
         target = f'{os_name}-{arch}' + ('-baseline' if arch == 'x64' else '')
-        if os_name == 'linux':
+        if os_name == 'linux' and platform.libc_ver()[0].lower() == 'musl':
             target += '-musl'
         extension = 'tar.gz' if os_name == 'linux' else 'zip'
         stage = c.cache / 'dotfiles/opencode' / target

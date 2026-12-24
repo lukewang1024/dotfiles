@@ -105,6 +105,22 @@ inspection of the current environment, not a promise of successful provisioning.
 - XDG migration is implemented in Python. `util/dotfiles/migrate-xdg` is only a
   compatibility launcher. Interrupted migrations retain the compatibility link.
 
+## WSL behavior
+
+WSL keeps its Linux distribution identity for package selection: Debian uses
+APT and Arch uses pacman/AUR. WSL is detected separately from the kernel release
+or WSL environment markers. Its `core` mode runs only `cli_core`; `all` runs
+the CLI tiers and skips GUI tiers. An explicit `gui` mode remains available for
+WSLg. The default WSL core also skips desktop application configuration links.
+
+Inspect WSL plans from another Linux host with:
+
+```sh
+./init --dry-run --json --platform debian --wsl core
+./init --dry-run --json --platform arch --wsl all
+./init --dry-run --json --platform debian --no-wsl core
+```
+
 The preserved package and link inventory is checked against
 `tests/fixtures/bootstrap-inventory.json`, updated through upstream `768c9bf`.
 The migration includes the newer Hyper Linux dependencies/links and macOS

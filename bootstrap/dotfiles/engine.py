@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 import traceback
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 
 class Failure(RuntimeError):
@@ -50,6 +50,19 @@ def detect_platform():
         if Path('/etc/debian_version').exists():
             return 'debian'
     raise Failure('Unsupported platform; use --platform with --dry-run to inspect another platform.')
+
+
+def detect_wsl(env=None, release=None, system=None):
+    """Detect WSL without replacing the distro identity used for packages."""
+    system = sys.platform if system is None else system
+    if not system.startswith('linux'):
+        return False
+    env = os.environ if env is None else env
+    if env.get('WSL_INTEROP') or env.get('WSL_DISTRO_NAME'):
+        return True
+    if release is None:
+        release = os.uname().release
+    return 'microsoft' in release.casefold()
 
 
 class Reporter:
@@ -178,9 +191,10 @@ class Reporter:
 
 
 class Context:
-    def __init__(self, repo, platform, *, dry_run=False, home=None, env=None, reporter=None):
+    def __init__(self, repo, platform, *, dry_run=False, home=None, env=None, reporter=None, wsl=False):
         self.repo = Path(repo).resolve()
         self.platform = platform
+        self.wsl = wsl
         self.dry_run = dry_run
         self.home = Path(home) if home is not None else Path.home()
         self.env = dict(os.environ if env is None else env)
@@ -500,7 +514,8 @@ class Context:
             target.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=target.parent)
             try:
-                with os.fdopen(fd, 'wb') as out, urlopen(url, timeout=120) as response:
+                request = Request(url, headers={'User-Agent': 'dotfiles-bootstrap/1.0'})
+                with os.fdopen(fd, 'wb') as out, urlopen(request, timeout=120) as response:
                     shutil.copyfileobj(response, out)
                 os.replace(tmp, target)
             finally:
@@ -519,13 +534,30 @@ class Context:
                                 env=env, interactive=interactive, cwd=target.parent)
         return self.command(interpreter, target, *args, env=env, interactive=interactive, cwd=target.parent)
 
-    def sync_repo(self, path, url):
+    def sync_repo(self, path, url, branch=None):
         path = self.path(path)
         if (path / '.git').exists():
-            self.command('git', '-C', path, 'pull', '--ff-only')
+            if branch:
+                ref = f'refs/remotes/origin/{branch}'
+                self.command('git', '-C', path, 'fetch', 'origin', f'+refs/heads/{branch}:{ref}')
+                current = self.command('git', '-C', path, 'branch', '--show-current', capture=True).strip()
+                if current != branch:
+                    local_ref = f'refs/heads/{branch}'
+                    if self.command('git', '-C', path, 'show-ref', '--verify', '--quiet', local_ref,
+                                    check=False) == 0:
+                        self.command('git', '-C', path, 'checkout', branch)
+                    else:
+                        self.command('git', '-C', path, 'checkout', '-b', branch, '--no-track',
+                                     f'origin/{branch}')
+                self.command('git', '-C', path, 'pull', '--ff-only', 'origin', branch)
+            else:
+                self.command('git', '-C', path, 'pull', '--ff-only')
         else:
             self.backup(path)
-            self.command('git', 'clone', '--depth', '1', url, path)
+            args = ['git', 'clone', '--depth', '1']
+            if branch:
+                args.extend(['--branch', branch])
+            self.command(*args, url, path)
 
     def prompt(self, label, default=''):
         self.record('prompt', label=label)

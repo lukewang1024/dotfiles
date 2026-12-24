@@ -1,6 +1,16 @@
-export LC_ALL=en_US.UTF-8
-export LANG=en_US.UTF-8
-export LC_CTYPE=en_US.UTF-8
+# Prefer the configured English locale, but fall back to the system's UTF-8 C
+# locale on minimal installs where en_US.UTF-8 has not been generated.
+if LC_ALL=C locale -a 2>/dev/null | grep -Eiq '^en_US[.]utf-?8$'; then
+  dotfiles_locale=en_US.UTF-8
+elif LC_ALL=C locale -a 2>/dev/null | grep -Eiq '^C[.]utf-?8$'; then
+  dotfiles_locale=C.UTF-8
+else
+  dotfiles_locale=C
+fi
+export LC_ALL="$dotfiles_locale"
+export LANG="$dotfiles_locale"
+export LC_CTYPE="$dotfiles_locale"
+unset dotfiles_locale
 export EDITOR='vim'
 
 # Reset PATH to the platform default to avoid duplication from inherited

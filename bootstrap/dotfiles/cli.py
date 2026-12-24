@@ -7,14 +7,14 @@ from pathlib import Path
 import shlex
 import sys
 
-from .engine import Context, Failure, Reporter, detect_platform
+from .engine import Context, Failure, Reporter, detect_platform, detect_wsl
 from .tasks import TASKS
 from . import platforms, maintenance, ish, assets  # register platform/maintenance tasks
 
 PLATFORMS = ('macos', 'debian', 'arch', 'chromeos', 'termux', 'ish', 'cygwin', 'windows')
 
 
-def select_tasks(platform, mode, arguments):
+def select_tasks(platform, mode, arguments, *, wsl=False):
     if mode == 'run':
         if len(arguments) < 2:
             raise Failure('Usage: init run <module> <task> [arguments]')
@@ -84,6 +84,10 @@ def select_tasks(platform, mode, arguments):
         return [(name, [])]
     tiers = {'core': ('cli_core', 'gui_core'), 'all': ('cli_core', 'cli_extra', 'gui_core', 'gui_extra'),
              'cli': ('cli_core', 'cli_extra'), 'gui': ('gui_core', 'gui_extra')}[mode]
+    if wsl and mode == 'core':
+        tiers = ('cli_core',)
+    elif wsl and mode == 'all':
+        tiers = ('cli_core', 'cli_extra')
     plan = [('config_pacman', [])] if platform == 'arch' else []
     plan += [(f'prepare_{platform}_env_{tier}', []) for tier in tiers]
     if platform != 'windows':
@@ -103,6 +107,8 @@ def main(argv=None):
     parser.add_argument('--dry-run', action='store_true', help='Describe actions without changing files or executing commands')
     parser.add_argument('--json', action='store_true', help='Print a machine-readable dry-run plan')
     parser.add_argument('--platform', choices=PLATFORMS, help='Override platform for dry-run inspection only')
+    parser.add_argument('--wsl', action=argparse.BooleanOptionalAction, default=None,
+                        help='Override WSL detection when inspecting a dry-run plan')
     parser.add_argument('--macos-version', help='Override macOS version for dry-run package-rule inspection')
     parser.add_argument('--list-tasks', action='store_true')
     args = parser.parse_args(argv)
@@ -115,15 +121,18 @@ def main(argv=None):
         parser.error('--json requires --dry-run')
     if args.platform and not args.dry_run:
         parser.error('--platform is only allowed with --dry-run')
+    if args.wsl is not None and not args.dry_run:
+        parser.error('--wsl/--no-wsl are only allowed with --dry-run')
     if args.macos_version and not args.dry_run:
         parser.error('--macos-version is only allowed with --dry-run')
     try:
         platform = args.platform or detect_platform()
-        plan = select_tasks(platform, args.mode, args.arguments)
         env = os.environ.copy()
+        wsl = detect_wsl(env) if args.wsl is None else args.wsl
+        plan = select_tasks(platform, args.mode, args.arguments, wsl=wsl)
         if args.macos_version:
             env['DOTFILES_MACOS_VERSION'] = args.macos_version
-        context = Context(Path(__file__).resolve().parents[2], platform, dry_run=args.dry_run, env=env)
+        context = Context(Path(__file__).resolve().parents[2], platform, dry_run=args.dry_run, env=env, wsl=wsl)
         context.tasks = TASKS
         if args.dry_run:
             for name, values in plan:
