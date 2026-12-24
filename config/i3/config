@@ -543,14 +543,12 @@ bindsym --release Mod3+x exec --no-startup-id hyper launch.feishu
 bindsym --release Mod3+Shift+x exec --no-startup-id hyper launch.feishu-meetings
 bindsym --release Mod3+c exec --no-startup-id hyper launch.wechat
 bindsym --release Mod3+Shift+c exec --no-startup-id hyper launch.telegram
+bindsym --release Mod3+t exec --no-startup-id hyper launch.telegram
 bindsym --release Mod3+Shift+r exec --no-startup-id hyper launch.reeder
 bindsym --release Mod3+Shift+n exec --no-startup-id hyper launch.nomachine
 bindsym --release Mod3+Shift+m exec --no-startup-id hyper launch.soda
 bindsym --release Mod3+Shift+semicolon exec --no-startup-id hyper app.secondaryTerminal
 bindsym --release Mod3+Escape exec --no-startup-id hyper remote.escape
-bindsym --release Mod3+1 exec --no-startup-id hyper menu.windows
-bindsym --release Mod3+2 exec --no-startup-id hyper menu.apps
-bindsym --release Mod3+3 exec --no-startup-id hyper clipboard.history
 bindsym --release Mod3+4 exec --no-startup-id hyper capture.screenshot
 bindsym --release Mod3+5 exec --no-startup-id hyper capture.record
 bindsym --release Mod3+6 exec --no-startup-id hyper system.audioOutput

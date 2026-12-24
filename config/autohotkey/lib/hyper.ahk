@@ -31,6 +31,47 @@ hyperInit()
     if (launch != "")
       app.windows.launch := launch
   }
+  IniRead, localApps, %configFile%, apps
+  if (localApps != "ERROR")
+  {
+    Loop, Parse, localApps, `n, `r
+    {
+      if !RegExMatch(A_LoopField, "^\s*([a-z][a-z0-9_-]*)\s*=\s*(.+?)\s*$", localApp)
+        continue
+      localName := localApp1
+      localTitle := Trim(localApp2)
+      IniRead, launch, %configFile%, launch, %localName%, %A_Space%
+      if (localTitle != "" && launch != "")
+      {
+        localWindows := {launch:launch}
+        IniRead, localExe, %configFile%, exe, %localName%, %A_Space%
+        localExe := Trim(localExe)
+        if (localExe != "")
+        {
+          localWindows.exe := localExe
+          localWindows.title := localTitle
+          IniRead, localClass, %configFile%, class, %localName%, %A_Space%
+          localClass := Trim(localClass)
+          if (localClass != "")
+            localWindows.class := localClass
+        }
+        hyperData.apps[localName] := {title:localTitle, windows:localWindows}
+      }
+    }
+  }
+  IniRead, localBindings, %configFile%, bindings
+  if (localBindings != "ERROR")
+  {
+    Loop, Parse, localBindings, `n, `r
+    {
+      if !RegExMatch(A_LoopField, "^\s*([123])\s*=\s*(\S+)\s*$", localBinding)
+        continue
+      localAction := localBinding2
+      localKey := localBinding1 + 0
+      if hyperLocalActionValid(localAction)
+        hyperBindings[localKey] := localAction
+    }
+  }
   hyperAppTimer := Func("hyperRefreshApps")
   SetTimer, % hyperAppTimer, -250
 }
@@ -41,11 +82,32 @@ hyperKey(key)
   return keys.HasKey(key) ? keys[key] : key
 }
 
+hyperLocalActionValid(action)
+{
+  global hyperData
+  if RegExMatch(action, "^launch\.([a-z][a-z0-9_-]*)$", match)
+    return hyperData.apps.HasKey(match1) && hyperData.apps[match1].HasKey("windows")
+  if RegExMatch(action, "^app\.([a-z][a-z0-9_-]*)$", match)
+    return hyperData.roles.HasKey(match1)
+  if RegExMatch(action, "^menu\.([a-z][a-z0-9_-]*)$", match)
+    return hyperData.menus.HasKey(match1) || match1="all" || match1="apps" || match1="windows" || match1="roles" || match1="help"
+  for _, binding in hyperData.bindings
+    if (binding.action=action)
+      return true
+  for _, rows in hyperData.menus
+    for _, row in rows
+      if (row[3]=action)
+        return true
+  return false
+}
+
 hyperDispatch()
 {
   global hyperBindings, capslockFuncTriggered, hyperRustPending
   capslockFuncTriggered := true
   key := A_ThisHotkey
+  if !hyperBindings.HasKey(key) && RegExMatch(key, "^[123]$")
+    key += 0
   if !hyperBindings.HasKey(key)
     return
   action := hyperBindings[key]

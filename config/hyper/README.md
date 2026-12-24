@@ -56,25 +56,52 @@ Hold Caps Lock for H; tap it for Escape. [Full key table](KEYS.md).
 | H+0 → X | System menu |
 | H+Space / slash | Search installed apps/actions; key reference |
 | H+Shift+slash | Configure role applications |
-| H+1 | Search open windows |
-| H+2 | Search installed applications (apps only) |
-| H+3 | Clipboard history |
 | H+4 / 5 | Region screenshot / recording entry |
 | H+6 / 7 | Audio output / microphone selection or settings |
 | H+0 → S / V | Screenshot / recording entry (H+4/5 remain direct) |
 | H+0 → D / F | Display / Focus or Do Not Disturb settings (H+8/9 unbound) |
 | H+0 | Hyper configuration: role apps, edit shared keys, reload |
 
-Shift+0–9 are unbound. Hyper no longer owns virtual-desktop shortcuts; i3's
-native Super+numbers remain unchanged. Existing letter-key aliases are retained.
+H+1/2/3 are unbound in shared defaults and reserved for machine-local workbench
+actions. Shift+0–9 are unbound. Hyper no longer owns virtual-desktop shortcuts;
+i3's native Super+numbers remain unchanged. Existing letter-key aliases are retained.
 H+0 edits `keys.json` in a text editor; after changing bindings run
 `python3 config/hyper/generate.py`, then reload the platform adapter.
 Role-app choices apply immediately without generation.
 
+### Machine-local workbench bindings
+
+Configure H+1, H+2 and H+3 per machine. On macOS, use the Git-ignored
+`config/hyper/keys.local.json` `bindings` array. On Windows, use
+`%APPDATA%\hyper\local.ini`; `[bindings]` entries map `1`, `2` and `3` to
+Hyper actions. Add local app names in `[apps]` and their launch commands in
+`[launch]`. For example:
+
+```ini
+[apps]
+bytebench=ByteBench
+
+[launch]
+bytebench=explorer.exe shell:AppsFolder\<ByteBench-AppID>
+
+[exe]
+bytebench=msedge.exe
+
+[bindings]
+1=launch.bytebench
+```
+
+Windows local app entries need no shared app definition. The launch command is
+machine-local, so installed PWA IDs and paths stay out of generated bindings.
+The `[apps]` title is also used to find the matching window when `[exe]` is set;
+an optional `[class]` entry narrows the match. Without `[exe]`, the action only
+launches the command and cannot show or hide an existing window. Omitting 2 or 3
+leaves those slots free for later workbench actions.
+
 On macOS H+6/7 list live CoreAudio devices and mark the current device; selecting
 one changes the default. H+0 → D/F open System Settings, without changing settings
-automatically. H+3 offers an explicit enable action when memory-only text history
-is off; collection starts only after opt-in (no earlier history is available).
+automatically. H+0 → C → V offers an explicit enable action when memory-only
+text history is off; collection starts only after opt-in (no earlier history is available).
 The macOS collector reads Alfred's clipboard `blacklist` from its configured
 sync folder (falling back to the dotfiles/local Alfred preferences) once on first
 use and persists that snapshot in Hammerspoon settings. Reloads reuse it; there
@@ -106,8 +133,8 @@ entry opens its URL and never hides all browser windows.
 Shift application keys are explicit app shortcuts, not role-selection menus.
 The Q/W, A/S, and X/C neighborhoods group browsers, AI apps, and communication
 apps; the fixed direct keys do not change when role preferences change. The
-Shift+number row is unbound, while the unshifted number row retains the window,
-application, clipboard, capture, audio, and configuration menus. ChatGPT and
+Shift+number row is unbound. H+1/2/3 are local workbench slots; shared H+0 and
+H+4/5/6/7 keep configuration, capture and audio actions. ChatGPT and
 Doubao use the configured native/web definitions for their platforms.
 Windows distinguishes Feishu chat and meetings by exact window class and title;
 when no matching window exists, the shortcut launches Feishu. Linux currently
@@ -410,7 +437,8 @@ Paths may contain environment variables. Match executable names in `keys.json`
 to the installed application. Unavailable executables report a launch error;
 there is no automatic installation. Reload after editing overrides.
 
-Hyper's number row is reserved for environment functions, not virtual desktops.
+Hyper's shared number row keeps environment functions and leaves H+1/2/3 for
+local workbench actions, not virtual desktops.
 Application-native fullscreen is not emulated by sending F11 to arbitrary
 applications. The window menu explains that limitation. Clipboard history uses
 Win+V and its OS setting. Image sync needs a Windows workbench adapter and
