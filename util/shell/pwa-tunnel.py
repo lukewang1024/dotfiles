@@ -1,6 +1,7 @@
 """Configure and open a PWA through a local SSH tunnel."""
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -52,6 +53,110 @@ def termux():
                 os.environ.get('PREFIX') == '/data/data/com.termux/files/usr')
 
 
+def wsl():
+    return bool(os.environ.get('WSL_DISTRO_NAME') or os.environ.get('WSL_INTEROP'))
+
+
+def windows_executable(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    candidates = [Path('/mnt/c/Windows/System32') / name]
+    if name.lower() == 'powershell.exe':
+        candidates.insert(0, Path('/mnt/c/Windows/System32/WindowsPowerShell/v1.0') / name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError(f'WSL interop command unavailable: {name}')
+
+
+def powershell_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def run_powershell(script):
+    encoded = base64.b64encode(script.encode('utf-16le')).decode('ascii')
+    result = subprocess.run(
+        [windows_executable('powershell.exe'), '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+        capture_output=True, text=True, timeout=20)
+    if result.returncode:
+        raise RuntimeError((result.stderr or result.stdout).strip() or 'Windows operation failed')
+    return result.stdout.strip()
+
+
+def pwa_command_path():
+    return Path.home() / '.local/bin/pwa-tunnel'
+
+
+def desktop_shortcut(name):
+    if termux():
+        return None
+    if wsl():
+        wsl_exe = windows_executable('wsl.exe')
+        converted = subprocess.run(['wslpath', '-w', wsl_exe], capture_output=True, text=True, check=True, timeout=10)
+        distro = os.environ.get('WSL_DISTRO_NAME')
+        if not distro:
+            raise RuntimeError('WSL_DISTRO_NAME is unavailable; cannot target the current WSL distribution')
+        arguments = subprocess.list2cmdline([
+            '--distribution', distro, '--exec', str(pwa_command_path()), 'open', name])
+        shortcut_name = f'PWA Tunnel - {name}.lnk'
+        script = '\n'.join((
+            "$desktop = [Environment]::GetFolderPath([Environment+SpecialFolder]::DesktopDirectory)",
+            f'$shortcutPath = Join-Path $desktop {powershell_literal(shortcut_name)}',
+            '$shell = New-Object -ComObject WScript.Shell',
+            f'$targetPath = {powershell_literal(converted.stdout.strip())}',
+            f'$arguments = {powershell_literal(arguments)}',
+            'if (Test-Path -LiteralPath $shortcutPath) {',
+            '  $existing = $shell.CreateShortcut($shortcutPath)',
+            '  if ($existing.TargetPath -ne $targetPath -or $existing.Arguments -ne $arguments) {',
+            "    throw 'A different shortcut already uses this name.'",
+            '  }',
+            '}',
+            '$shortcut = $shell.CreateShortcut($shortcutPath)',
+            '$shortcut.TargetPath = $targetPath',
+            '$shortcut.Arguments = $arguments',
+            '$shortcut.WorkingDirectory = $env:USERPROFILE',
+            f'$shortcut.Description = {powershell_literal("Start the SSH tunnel and open " + name)}',
+            '$shortcut.Save()',
+            'Write-Output $shortcutPath',
+        ))
+        return run_powershell(script).splitlines()[-1]
+    if sys.platform == 'darwin':
+        desktop = Path.home() / 'Desktop'
+        shortcut = desktop / f'PWA Tunnel - {name}.command'
+        content = ('#!/bin/sh\n# Managed by dotfiles pwa-tunnel.\n'
+                   f'exec {shlex.quote(str(pwa_command_path()))} open {shlex.quote(name)}\n')
+    else:
+        desktop = None
+        helper = shutil.which('xdg-user-dir')
+        if helper:
+            result = subprocess.run([helper, 'DESKTOP'], capture_output=True, text=True, check=False, timeout=10)
+            if result.returncode == 0 and result.stdout.strip():
+                desktop = Path(result.stdout.strip()).expanduser()
+        desktop = desktop or Path.home() / 'Desktop'
+        shortcut = desktop / f'PWA Tunnel - {name}.desktop'
+        command = ' '.join((desktop_exec_arg(str(pwa_command_path())), 'open', desktop_exec_arg(name)))
+        content = ('# Managed by dotfiles pwa-tunnel.\n[Desktop Entry]\nType=Application\n'
+                   f'Name=PWA Tunnel - {name}\nComment=Start the SSH tunnel and open the PWA\n'
+                   f'Exec={command}\nTerminal=true\nIcon=web-browser\n'
+                   'Categories=Network;WebBrowser;\n')
+    desktop.mkdir(parents=True, exist_ok=True)
+    if shortcut.exists():
+        current = shortcut.read_text(encoding='utf-8')
+        if 'Managed by dotfiles pwa-tunnel' not in current:
+            raise RuntimeError(f'A different desktop shortcut already exists: {shortcut}')
+    write_private(shortcut, content, 0o700)
+    if sys.platform != 'darwin' and shutil.which('gio'):
+        subprocess.run(['gio', 'set', str(shortcut), 'metadata::trusted', 'true'], check=False, timeout=10)
+    return str(shortcut)
+
+
+def desktop_exec_arg(value):
+    value = value.replace('%', '%%').replace('\\', '\\\\').replace('"', '\\"')
+    value = value.replace('`', '\\`').replace('$', '\\$')
+    return '"' + value + '"'
+
+
 def desktop_app(value):
     app = Path(value).expanduser().resolve()
     if sys.platform == 'darwin':
@@ -89,6 +194,8 @@ def install(name):
     if android:
         write_private(shortcut, shortcut_text, 0o700)
         print(f'已安裝 Termux:Widget 捷徑 {name}。首次使用請在 Chrome 安裝該 PWA。')
+    else:
+        print(f'桌面快捷方式已创建：{desktop_shortcut(name)}')
     print(f'啟動隧道及 PWA：pwa-tunnel open {name}')
 
 
@@ -149,6 +256,9 @@ def open_android_pwa(url, selection):
 
 
 def open_desktop(url, app):
+    if wsl() and not app:
+        subprocess.run([windows_executable('cmd.exe'), '/C', 'start', '', url], check=True, timeout=25)
+        return
     if app:
         path = str(desktop_app(app))
         command = ['open', path] if sys.platform == 'darwin' else ['gio', 'launch', path]
