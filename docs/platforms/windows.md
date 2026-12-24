@@ -49,6 +49,20 @@ select another WSL distribution or repository.
 The checkout and all initialized configuration live in WSL. This flow does not
 run the native Windows bootstrap or create a Windows-side checkout.
 
+## Native Windows one-line setup
+
+PowerShell has no POSIX `sh`, so use this equivalent one-liner for a native
+Windows checkout. It downloads `init.ps1` to a temporary file, runs the default
+`core` mode, and removes the file afterward:
+
+```powershell
+$p=Join-Path $env:TEMP 'dotfiles-init.ps1'; try { Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/lukewang1024/dotfiles/main/init.ps1' -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p core; if ($LASTEXITCODE -ne 0) { throw "init.ps1 exited with code $LASTEXITCODE" } } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+```
+
+The launcher installs Git and Scoop-managed Python when needed, clones the
+checkout into `%USERPROFILE%\.config\dotfiles` (or the configured
+`XDG_CONFIG_HOME`), and runs `core`.
+
 ## Install a new machine
 
 Use PowerShell 5.1 or 7. The launcher ensures Scoop is available, installs Git

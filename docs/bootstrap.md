@@ -9,6 +9,7 @@ retain their native interpreters.
 
 | Source | Responsibility |
 | --- | --- |
+| `bootstrap.sh` | POSIX one-line bootstrap; prepare Git, clone/update the checkout, and default to `core` |
 | `init`, `init.ps1` | Locate source/Python, prepare a runtime if needed, forward argv and exit status; POSIX `init` also routes native SSH commands |
 | `bootstrap/main.py` | Shared executable entry |
 | `bootstrap/dotfiles/cli.py` | Modes, platform detection/override, category selection |
