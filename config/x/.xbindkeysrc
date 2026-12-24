@@ -350,6 +350,9 @@
 "hyper launch.telegram"
   Shift+Mod3 + c + Release
 
+"hyper launch.telegram"
+  Mod3 + t + Release
+
 "hyper launch.reeder"
   Shift+Mod3 + r + Release
 
@@ -364,15 +367,6 @@
 
 "hyper remote.escape"
   Mod3 + Escape + Release
-
-"hyper menu.windows"
-  Mod3 + 1 + Release
-
-"hyper menu.apps"
-  Mod3 + 2 + Release
-
-"hyper clipboard.history"
-  Mod3 + 3 + Release
 
 "hyper capture.screenshot"
   Mod3 + 4 + Release

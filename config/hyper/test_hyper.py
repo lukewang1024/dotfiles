@@ -67,17 +67,18 @@ class ContractTests(unittest.TestCase):
     def setUp(self):
         self.data = json.loads(generate.SOURCE.read_text())
 
-    def test_number_row_restores_function_menus(self):
+    def test_number_row_reserves_local_workbench_slots(self):
         chords={(b['key'],bool(b.get('shift'))):b['action'] for b in generate.bindings(self.data)}
-        expected=['menu.config','menu.windows','menu.apps','clipboard.history','capture.screenshot',
-                  'capture.record','system.audioOutput','system.audioInput']
-        for n,action in enumerate(expected):
+        expected={0:'menu.config',4:'capture.screenshot',5:'capture.record',
+                  6:'system.audioOutput',7:'system.audioInput'}
+        for n,action in expected.items():
             self.assertEqual(chords[str(n),False],action)
             self.assertNotIn((str(n),True),chords)
         self.assertFalse(any(action.startswith('desktop.') or action=='menu.desktop' for action in chords.values()))
-        for key in ('8','9'):
+        for key in ('1','2','3','8','9'):
             self.assertNotIn((key,False),chords)
             self.assertNotIn((key,True),chords)
+        self.assertEqual(chords['t',False],'launch.telegram')
         self.assertNotIn('capture',self.data['menus'])
         self.assertEqual([row[2] for row in self.data['menus']['config']],['menu.roles','system.hyperKeys','system.reload','menu.clipboard','capture.screenshot','capture.record','system.displays','system.focus','menu.system'])
 

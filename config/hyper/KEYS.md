@@ -60,14 +60,12 @@ Generated from `keys.json`. H = hold Caps Lock; tap = Esc.
 | H+Shift+x | launch.feishu-meetings |
 | H+c | launch.wechat |
 | H+Shift+c | launch.telegram |
+| H+t | launch.telegram |
 | H+Shift+r | launch.reeder |
 | H+Shift+n | launch.nomachine |
 | H+Shift+m | launch.soda |
 | H+Shift+; | app.secondaryTerminal |
 | H+escape | remote.escape |
-| H+1 | menu.windows |
-| H+2 | menu.apps |
-| H+3 | clipboard.history |
 | H+4 | capture.screenshot |
 | H+5 | capture.record |
 | H+6 | system.audioOutput |
