@@ -112,6 +112,8 @@ APT and Arch uses pacman/AUR. WSL is detected separately from the kernel release
 or WSL environment markers. Its `core` mode runs only `cli_core`; `all` runs
 the CLI tiers and skips GUI tiers. An explicit `gui` mode remains available for
 WSLg. The default WSL core also skips desktop application configuration links.
+On Windows, `setup-wsl.ps1` installs or prepares a WSL distribution, clones the
+checkout inside the Linux user's XDG config directory, and runs `init core`.
 
 Inspect WSL plans from another Linux host with:
 

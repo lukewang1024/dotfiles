@@ -69,6 +69,12 @@ or writing configuration. Conditional actions reflect the inspected environment.
 On Windows, pass `--proxy http://host:port` to `init.ps1` when bootstrap
 downloads require an explicit HTTP proxy; no proxy client is assumed.
 
+To keep a Windows machine's dotfiles checkout inside WSL, use
+[`setup-wsl.ps1`](docs/platforms/windows.md#wsl-only-setup). It installs or
+prepares a WSL 2 distribution, clones the repository under the Linux user's
+XDG config directory, and runs `init core` there. It does not create a Windows
+checkout.
+
 ### Bootstrap progress and logs
 
 On a terminal, one line shows the current category, nested step, running command,
@@ -323,6 +329,7 @@ the top level of `$HOME`.
 | Path | Responsibility |
 | --- | --- |
 | `init`, `init.ps1` | Unix-like and Windows entrypoints |
+| `setup-wsl.ps1` | Windows launcher for a WSL-only checkout and initialization |
 | `bootstrap/` | Package sets, setup functions, and platform defaults |
 | `config/` | Tracked source-of-truth configuration |
 | `util/` | Reusable commands linked into `~/.local/bin` |
