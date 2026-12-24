@@ -1189,11 +1189,12 @@
     "pkgs": [
       [
         "ag",        // Fast code searching tool, also known as "The Silver Searcher"
+        "bind",      // Versatile, classic, complete name server software.
         "delta",     // Syntax-highlighting pager for git, diff, and grep output
         "fd",        // Fast and user-friendly alternative to the find command
         "fx",        // Terminal-based JSON viewer and processor
         "fzf",       // Fuzzy finder command-line tool for interactive filtering
-        "git",       // Distributed version control system
+        "git-with-openssh", // Distributed version control system with OpenSSH support
         "gow",       // GNU utilities for Windows - provides Unix-like command line tools
         "jq",        // Lightweight command-line JSON processor
         "lf",        // Terminal file manager with vim-like keybindings
