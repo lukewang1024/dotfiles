@@ -87,12 +87,17 @@ bytebench=explorer.exe shell:AppsFolder\<ByteBench-AppID>
 [exe]
 bytebench=msedge.exe
 
+[toggle]
+bytebench=hide
+
 [bindings]
 1=launch.bytebench
 ```
 
 Windows local app entries need no shared app definition. The launch command is
 machine-local, so installed PWA IDs and paths stay out of generated bindings.
+`[toggle] name=hide` uses `WinHide`/`WinShow` to retain the app's native window
+state, including browser fullscreen; the default toggle minimizes and restores.
 The `[apps]` title is also used to find the matching window when `[exe]` is set;
 an optional `[class]` entry narrows the match. Without `[exe]`, the action only
 launches the command and cannot show or hide an existing window. Omitting 2 or 3

@@ -59,6 +59,14 @@ hyperInit()
       }
     }
   }
+  for name, app in hyperData.apps
+  {
+    if !app.HasKey("windows")
+      continue
+    IniRead, toggleMode, %configFile%, toggle, %name%, %A_Space%
+    if (Trim(toggleMode) = "hide")
+      app.windows.toggle := "hide"
+  }
   IniRead, localBindings, %configFile%, bindings
   if (localBindings != "ERROR")
   {
@@ -179,9 +187,49 @@ hyperToggle(name)
     hyperLaunch(spec.launch)
     return
   }
+  ; Restore a Hyper-hidden group before enumerating visible windows. WinHide
+  ; removes these windows from the normal list, but keeps their native state.
+  if hyperGroups.HasKey(name)
+  {
+    saved := hyperGroups.Delete(name)
+    restoreTarget := 0
+    activeTarget := 0
+    previousDetectHidden := A_DetectHiddenWindows
+    DetectHiddenWindows, On
+    for _, item in saved.windows
+    {
+      id := item.id
+      if !WinExist("ahk_id " . id)
+        continue
+      WinGet, pid, PID, ahk_id %id%
+      if (pid != item.pid)
+        continue
+      if (spec.toggle = "hide")
+        WinShow, ahk_id %id%
+      else
+      {
+        WinRestore, ahk_id %id%
+        if (item.state = 1)
+          WinMaximize, ahk_id %id%
+      }
+      if (!restoreTarget)
+        restoreTarget := id
+      if (id = saved.active)
+        activeTarget := id
+    }
+    DetectHiddenWindows, %previousDetectHidden%
+    id := activeTarget ? activeTarget : restoreTarget
+    if (id)
+      WinActivate, ahk_id %id%
+    if (restoreTarget)
+      return
+  }
   query := "ahk_exe " . spec.exe
   if spec.HasKey("class")
     query .= " ahk_class " . spec.class
+  previousDetectHidden := A_DetectHiddenWindows
+  if (spec.toggle = "hide")
+    DetectHiddenWindows, On
   WinGet, wins, List, %query%
   ; Feishu chat and meetings share a process; preserve exact title matching.
   if spec.HasKey("title")
@@ -199,6 +247,7 @@ hyperToggle(name)
     }
     wins := matched
   }
+  DetectHiddenWindows, %previousDetectHidden%
   if (wins = 0)
   {
     if hyperLaunch(spec.launch, false)
@@ -233,30 +282,20 @@ hyperToggle(name)
         continue
       WinGet, pid, PID, ahk_id %id%
       saved.windows.Push({id:id, pid:pid, state:state})
-      WinMinimize, ahk_id %id%
+      if (spec.toggle = "hide")
+        WinHide, ahk_id %id%
+      else
+        WinMinimize, ahk_id %id%
     }
     hyperGroups[name] := saved
-  }
-  else if hyperGroups.HasKey(name)
-  {
-    saved := hyperGroups.Delete(name)
-    for _, item in saved.windows
-    {
-      id := item.id
-      WinGet, pid, PID, ahk_id %id%
-      if (pid != item.pid)
-        continue
-      WinRestore, ahk_id %id%
-      if (item.state = 1)
-        WinMaximize, ahk_id %id%
-    }
-    id := WinExist("ahk_id " . saved.active) ? saved.active : wins1
-    WinActivate, ahk_id %id%
   }
   else
   {
     id := wins1
-    WinRestore, ahk_id %id%
+    if (spec.toggle = "hide")
+      WinShow, ahk_id %id%
+    else
+      WinRestore, ahk_id %id%
     WinActivate, ahk_id %id%
   }
 }
