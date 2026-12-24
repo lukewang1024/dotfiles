@@ -20,6 +20,35 @@ installers; they do not duplicate the task graph or reporter.
 | `all` | Extended CLI and GUI flows |
 | `game` | Gaming-specific packages |
 
+## WSL-only setup
+
+The launcher requires PowerShell 5.1 or PowerShell 7. To keep the checkout only
+inside WSL, run this one-line command. It downloads the launcher to a temporary
+file, runs it, then removes that file:
+
+```powershell
+$p=Join-Path $env:TEMP 'setup-wsl.ps1'; try { Invoke-WebRequest -UseBasicParsing 'https://raw.githubusercontent.com/lukewang1024/dotfiles/main/setup-wsl.ps1' -OutFile $p; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p; if ($LASTEXITCODE -ne 0) { throw "setup-wsl.ps1 exited with code $LASTEXITCODE" } } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+```
+
+The launcher uses the current default WSL distribution when one is installed;
+otherwise it installs Debian. It enables WSL 2, sets that distribution as the
+default, installs Git and curl inside Linux when needed, clones or fast-forward
+updates the checkout at `${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles`, and runs
+`init core` inside the distribution. Pass `-Distribution` to choose another
+WSL distribution. It requests elevation through UAC when Windows needs
+permission to install WSL or a distribution. If Windows reports that a restart
+is required, restart and rerun the command.
+
+On the distribution's first launch, create a regular Linux username and
+password, then exit the Linux shell so setup can continue. The Linux account
+needs sudo access for `init core`. The launcher stops if the checkout already
+exists with local changes, a different origin, or a different branch; it never
+resets those changes. Use `-Distribution`, `-RepositoryUrl`, or `-Branch` to
+select another WSL distribution or repository.
+
+The checkout and all initialized configuration live in WSL. This flow does not
+run the native Windows bootstrap or create a Windows-side checkout.
+
 ## Install a new machine
 
 Use PowerShell 5.1 or 7. The launcher ensures Scoop is available, installs Git
