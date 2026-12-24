@@ -1,0 +1,74 @@
+#!/bin/sh
+# Remote Linux registry. Profiles are data, never sourced as shell programs.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+ROOT=${WOL_ROOT:-${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/router-wol}
+NET=${WOL_NET_ROOT:-/sys/class/net}
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[ ! -L "$ROOT" ] || fail 'WOL root cannot be a symbolic link'
+[ ! -L "$ROOT/devices.d" ] || fail 'Device profile directory cannot be a symbolic link'
+name_ok() {
+  case "$1" in ''|*[!a-z0-9_-]*) fail 'Device names must use lowercase letters, digits, _ or -' ;; esac
+  [ "${#1}" -le 48 ] || fail 'Device name is too long'
+}
+iface_ok() {
+  case "$1" in ''|-*|*[!a-zA-Z0-9_.:-]*) fail 'Invalid interface name' ;; esac
+  [ "${#1}" -le 15 ] || fail 'Interface name is too long'
+}
+mac_ok() {
+  compact=$(printf '%s' "$1" | tr -d ':-' | tr 'ABCDEF' 'abcdef')
+  case "$compact" in *[!0-9a-f]*|000000000000) fail 'Invalid MAC address' ;; esac
+  [ "${#compact}" -eq 12 ] || fail 'MAC address must contain six bytes'
+  first_byte=$(printf '%s' "$compact" | cut -c 1-2)
+  case "$first_byte" in ?[02468ace]) : ;; *) fail 'Multicast or broadcast MAC addresses are not allowed' ;; esac
+  mac=$(printf '%s' "$compact" | sed 's/../&:/g; s/:$//')
+}
+load_profile() {
+  name_ok "$1"
+  file=$ROOT/devices.d/$1.conf
+  [ -f "$file" ] && [ ! -L "$file" ] || fail "Unknown device: $1"
+  mac=$(sed -n 's/^mac=//p' "$file")
+  iface=$(sed -n 's/^interface=//p' "$file")
+  mac_ok "$mac"
+  iface_ok "$iface"
+}
+case "${1:-}" in
+  add)
+    [ "$#" -ge 4 ] && [ "$#" -le 5 ] || fail 'Usage: wol-device add NAME MAC INTERFACE [--apply]'
+    name_ok "$2"; name=$2; mac_ok "$3"; iface_ok "$4"; iface=$4
+    [ -e "$NET/$iface/address" ] || fail 'Network interface does not exist'
+    [ "$(cat "$NET/$iface/type")" = 1 ] || fail 'Expected an Ethernet interface or bridge'
+    [ -r "$NET/$iface/flags" ] || fail 'Cannot inspect interface'
+    flags=$(cat "$NET/$iface/flags")
+    [ "$((flags & 1))" -ne 0 ] || fail 'Network interface is down'
+    content=$(printf 'mac=%s\ninterface=%s\n' "$mac" "$iface")
+    file=$ROOT/devices.d/$name.conf
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      [ ! -L "$file" ] && [ "$(cat "$file")" = "$content" ] || fail 'Existing device differs; refusing to overwrite'
+      printf 'Already registered: %s\n' "$name"; exit 0
+    fi
+    case "${5:---dry-run}" in --dry-run|--apply) : ;; *) fail 'Expected --apply' ;; esac
+    printf 'Register %s: %s on %s -> %s\n' "$name" "$mac" "$iface" "$file"
+    [ "${5:-}" = --apply ] || { printf '%s\n' 'Preview only; pass --apply to save'; exit 0; }
+    umask 077
+    mkdir -p "$ROOT/devices.d"
+    chmod 700 "$ROOT" "$ROOT/devices.d"
+    (set -C; printf '%s\n' "$content" > "$file") || fail 'Profile already exists; no overwrite performed'
+    ;;
+  list)
+    printf 'NAME\tMAC\tINTERFACE\n'
+    for profile in "$ROOT"/devices.d/*.conf; do
+      [ -f "$profile" ] || continue
+      name=${profile##*/}; name=${name%.conf}
+      load_profile "$name"
+      printf '%s\t%s\t%s\n' "$name" "$mac" "$iface"
+    done
+    ;;
+  show|wake)
+    [ "$#" -eq 2 ] || fail 'Expected one device name'
+    action=$1; load_profile "$2"
+    if [ "$action" = show ]; then printf '%s\t%s\n' "$mac" "$iface"; else exec "$ROOT/wol-sender" "$iface" "$mac"; fi
+    ;;
+  *) fail 'Usage: wol-device list|show NAME|wake NAME|add NAME MAC INTERFACE [--apply]' ;;
+esac

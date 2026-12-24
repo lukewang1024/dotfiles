@@ -1,0 +1,119 @@
+#!/bin/sh
+# Generic SSH client for the remote Linux Wake-on-LAN registry.
+set -eu
+source_path=$0
+while [ -L "$source_path" ]; do
+  link=$(readlink "$source_path")
+  case "$link" in /*) source_path=$link ;; *) source_path=$(dirname "$source_path")/$link ;; esac
+done
+assets=$(CDPATH= cd "$(dirname "$source_path")/../router-wol" && pwd)
+host=router
+port=22
+remote_root=
+cache=${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/router-wol
+state=${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/router-wol
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+safe_arg() { case "$1" in ''|*[!a-zA-Z0-9_.:/@=+-]*) fail 'Unsafe argument rejected' ;; esac; }
+safe_path() {
+  case "$1" in /*) : ;; *) fail 'Remote root must be an absolute path' ;; esac
+  [ "$1" != / ] || fail 'Remote root cannot be /'
+  case "$1" in *[!a-zA-Z0-9_./-]*) fail 'Remote root contains unsupported characters' ;; esac
+  case "$1" in *'/../'*|*'/..'|*'/./'*|*'/.' ) fail 'Remote root cannot contain dot segments' ;; esac
+}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --host) [ "$#" -ge 2 ] || fail 'Missing host'; host=$2; shift 2 ;;
+    --port) [ "$#" -ge 2 ] || fail 'Missing port'; port=$2; shift 2 ;;
+    --remote-root) [ "$#" -ge 2 ] || fail 'Missing remote root'; remote_root=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+safe_arg "$host"
+case "$host" in -*) fail 'Invalid SSH host' ;; esac
+case "$port" in ''|*[!0-9]*) fail 'Invalid SSH port' ;; esac
+[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || fail 'Invalid SSH port'
+ssh_run() { ssh -o BatchMode=yes -o ConnectTimeout=8 -p "$port" "$host" "$@"; }
+command=${1:-help}
+[ "$#" -eq 0 ] || shift
+if [ "$command" = help ] || [ "$command" = --help ] || [ "$command" = -h ]; then
+  printf '%s\n' 'router-wol [--host SSH_TARGET] [--port PORT] [--remote-root ABS_PATH] COMMAND' \
+    '  probe' \
+    '  install [--apply]' \
+    '  list | add NAME MAC INTERFACE [--apply] | wake NAME' \
+    '  verify NAME [--capture-interface IFACE]'
+  exit 0
+fi
+if [ -z "$remote_root" ]; then
+  remote_home=$(ssh_run 'printf %s "$HOME"')
+  safe_path "$remote_home"
+  remote_root=$remote_home/.local/share/router-wol
+fi
+safe_path "$remote_root"
+registry() {
+  remote_command="WOL_ROOT=$remote_root $remote_root/wol-device"
+  for value do safe_arg "$value"; remote_command="$remote_command $value"; done
+  ssh_run "$remote_command"
+}
+stage_files() {
+  stage=$(ssh_run 'mktemp -d /tmp/router-wol.XXXXXX')
+  case "$stage" in /tmp/router-wol.*) safe_path "$stage" ;; *) fail 'Invalid remote staging path' ;; esac
+  trap 'ssh_run "rm -rf $stage" >/dev/null 2>&1 || :' 0
+  trap 'exit 130' INT TERM HUP
+  for file do scp -q -O -o BatchMode=yes -o ConnectTimeout=8 -P "$port" "$file" "$host:$stage/"; done
+}
+case "$command" in
+  probe)
+    [ "$#" -eq 0 ] || fail 'Usage: router-wol probe'
+    ssh_run 'sh -s' < "$assets/probe.sh"
+    ;;
+  install)
+    mode=${1:---dry-run}
+    [ "$#" -le 1 ] || fail 'Usage: router-wol install [--apply]'
+    case "$mode" in --dry-run|--apply) : ;; *) fail 'Expected --apply' ;; esac
+    [ "$(ssh_run 'uname -s')" = Linux ] || fail 'The SSH target must run Linux'
+    target_arch=$(ssh_run 'uname -m')
+    case "$target_arch" in
+      x86_64|amd64) go_arch=amd64; go_arm= ;;
+      aarch64|arm64) go_arch=arm64; go_arm= ;;
+      armv7l|armv7) go_arch=arm; go_arm=7 ;;
+      armv6l|armv6) go_arch=arm; go_arm=6 ;;
+      i386|i486|i586|i686) go_arch=386; go_arm= ;;
+      *) fail "Unsupported remote Linux architecture: $target_arch" ;;
+    esac
+    if [ "$mode" = --dry-run ]; then
+      printf 'Preview: install a Linux %s WOL sender and registry under %s. Pass --apply to install.\n' "$target_arch" "$remote_root"
+      exit 0
+    fi
+    [ "$(uname -s)" = Linux ] || fail 'Install requires a Linux or WSL host with Go installed'
+    command -v go >/dev/null 2>&1 || fail 'Go is required to build the Linux WOL sender'
+    mkdir -p "$cache"
+    if [ "$go_arch" = arm ]; then
+      CGO_ENABLED=0 GOOS=linux GOARCH=$go_arch GOARM=$go_arm go build -trimpath -ldflags='-s -w' -o "$cache/wol-sender" "$assets/wol.go"
+    else
+      CGO_ENABLED=0 GOOS=linux GOARCH=$go_arch go build -trimpath -ldflags='-s -w' -o "$cache/wol-sender" "$assets/wol.go"
+    fi
+    stage_files "$cache/wol-sender" "$assets/wol-device" "$assets/install-wol.sh"
+    ssh_run "sh $stage/install-wol.sh $stage $remote_root --apply"
+    ;;
+  list) [ "$#" -eq 0 ] || fail 'Usage: router-wol list'; registry list ;;
+  add)
+    [ "$#" -ge 3 ] && [ "$#" -le 4 ] || fail 'Usage: router-wol add NAME MAC INTERFACE [--apply]'
+    name=$1; mac=$2; iface=$3; shift 3; mode=--dry-run
+    if [ "$#" -gt 0 ]; then [ "$#" -eq 1 ] && [ "$1" = --apply ] || fail 'Expected --apply'; mode=$1; fi
+    registry add "$name" "$mac" "$iface" "$mode"
+    ;;
+  wake) [ "$#" -eq 1 ] || fail 'Usage: router-wol wake NAME'; registry wake "$1" ;;
+  verify)
+    [ "$#" -eq 1 ] || [ "$#" -eq 3 ] || fail 'Usage: router-wol verify NAME [--capture-interface IFACE]'
+    name=$1; safe_arg "$name"; shift
+    profile=$(registry show "$name")
+    mac=$(printf '%s\n' "$profile" | cut -f1)
+    iface=$(printf '%s\n' "$profile" | cut -f2)
+    if [ "$#" -gt 0 ]; then [ "$1" = --capture-interface ] || fail 'Expected --capture-interface'; iface=$2; fi
+    safe_arg "$iface"
+    mkdir -p "$state"
+    chmod 700 "$state"
+    exec python3 "$assets/verify.py" "$host" "$port" "$remote_root" "$name" "$mac" "$iface" "$state"
+    ;;
+  *) fail 'Unknown command; run router-wol help' ;;
+esac
