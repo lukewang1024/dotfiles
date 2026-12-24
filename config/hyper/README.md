@@ -87,8 +87,8 @@ bytebench=explorer.exe shell:AppsFolder\<ByteBench-AppID>
 [exe]
 bytebench=msedge.exe
 
-[toggle]
-bytebench=hide
+[aumid]
+edge=MSEdge*
 
 [bindings]
 1=launch.bytebench
@@ -96,8 +96,13 @@ bytebench=hide
 
 Windows local app entries need no shared app definition. The launch command is
 machine-local, so installed PWA IDs and paths stay out of generated bindings.
-`[toggle] name=hide` uses `WinHide`/`WinShow` to retain the app's native window
-state, including browser fullscreen; the default toggle minimizes and restores.
+Hyper app toggles use `WinHide`/`WinShow` to retain native window state,
+including browser fullscreen, and use Windows' show/hide animation. The optional
+`[aumid] name=pattern` filter matches a window's Windows AppUserModelID; a final
+`*` matches a prefix. This lets a browser shortcut target browser windows while
+excluding every PWA hosted by the same executable, regardless of PWA titles.
+`[exclude-title] name=title` remains available for a one-off exclusion when a
+window has no useful AppUserModelID.
 The `[apps]` title is also used to find the matching window when `[exe]` is set;
 an optional `[class]` entry narrows the match. Without `[exe]`, the action only
 launches the command and cannot show or hide an existing window. Omitting 2 or 3

@@ -63,9 +63,12 @@ hyperInit()
   {
     if !app.HasKey("windows")
       continue
-    IniRead, toggleMode, %configFile%, toggle, %name%, %A_Space%
-    if (Trim(toggleMode) = "hide")
-      app.windows.toggle := "hide"
+    IniRead, excludedTitle, %configFile%, exclude-title, %name%, %A_Space%
+    if (Trim(excludedTitle) != "")
+      app.windows.excludeTitle := Trim(excludedTitle)
+    IniRead, appId, %configFile%, aumid, %name%, %A_Space%
+    if (Trim(appId) != "")
+      app.windows.aumid := Trim(appId)
   }
   IniRead, localBindings, %configFile%, bindings
   if (localBindings != "ERROR")
@@ -107,6 +110,51 @@ hyperLocalActionValid(action)
       if (row[3]=action)
         return true
   return false
+}
+
+hyperWindowAppId(hwnd)
+{
+  ; Read PKEY_AppUserModel_ID from the property store attached to this window.
+  VarSetCapacity(iid, 16, 0)
+  if DllCall("Ole32.dll\CLSIDFromString", "WStr", "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}", "Ptr", &iid, "Int")
+    return ""
+  store := 0
+  hr := DllCall("Shell32.dll\SHGetPropertyStoreForWindow", "Ptr", hwnd, "Ptr", &iid, "PtrP", store, "Int")
+  if (hr < 0 || !store)
+    return ""
+
+  VarSetCapacity(key, 20, 0)
+  if DllCall("Ole32.dll\CLSIDFromString", "WStr", "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}", "Ptr", &key, "Int")
+  {
+    ObjRelease(store)
+    return ""
+  }
+  NumPut(5, key, 16, "UInt")
+  VarSetCapacity(value, A_PtrSize = 4 ? 16 : 24, 0)
+  hr := DllCall(NumGet(NumGet(store+0)+5*A_PtrSize), "Ptr", store, "Ptr", &key, "Ptr", &value, "Int")
+  appId := ""
+  if (hr >= 0 && NumGet(&value, 0, "UShort") = 31) ; VT_LPWSTR
+  {
+    valuePtr := NumGet(&value, 8, "Ptr")
+    if (valuePtr)
+      appId := StrGet(valuePtr, "UTF-16")
+  }
+  if (hr >= 0)
+    DllCall("Ole32.dll\PropVariantClear", "Ptr", &value, "Int")
+  ObjRelease(store)
+  return appId
+}
+
+hyperAppIdMatches(appId, pattern)
+{
+  if (appId = "" || pattern = "")
+    return false
+  if (SubStr(pattern, StrLen(pattern), 1) = "*")
+  {
+    prefixLength := StrLen(pattern) - 1
+    return prefixLength > 0 && SubStr(appId, 1, prefixLength) = SubStr(pattern, 1, prefixLength)
+  }
+  return appId = pattern
 }
 
 hyperDispatch()
@@ -173,7 +221,7 @@ hyperLaunch(command, report := true)
 
 hyperToggle(name)
 {
-  global hyperData, hyperGroups, hyperTarget
+  global hyperData, hyperGroups
   app := hyperData.apps[name]
   if !app.HasKey("windows")
   {
@@ -204,14 +252,7 @@ hyperToggle(name)
       WinGet, pid, PID, ahk_id %id%
       if (pid != item.pid)
         continue
-      if (spec.toggle = "hide")
-        WinShow, ahk_id %id%
-      else
-      {
-        WinRestore, ahk_id %id%
-        if (item.state = 1)
-          WinMaximize, ahk_id %id%
-      }
+      WinShow, ahk_id %id%
       if (!restoreTarget)
         restoreTarget := id
       if (id = saved.active)
@@ -228,8 +269,7 @@ hyperToggle(name)
   if spec.HasKey("class")
     query .= " ahk_class " . spec.class
   previousDetectHidden := A_DetectHiddenWindows
-  if (spec.toggle = "hide")
-    DetectHiddenWindows, On
+  DetectHiddenWindows, On
   WinGet, wins, List, %query%
   ; Feishu chat and meetings share a process; preserve exact title matching.
   if spec.HasKey("title")
@@ -244,6 +284,34 @@ hyperToggle(name)
         matched += 1
         wins%matched% := id
       }
+    }
+    wins := matched
+  }
+  if spec.HasKey("excludeTitle")
+  {
+    matched := 0
+    Loop, %wins%
+    {
+      id := wins%A_Index%
+      WinGetTitle, title, ahk_id %id%
+      if (title == spec.excludeTitle)
+        continue
+      matched += 1
+      wins%matched% := id
+    }
+    wins := matched
+  }
+  if spec.HasKey("aumid")
+  {
+    matched := 0
+    Loop, %wins%
+    {
+      id := wins%A_Index%
+      appId := hyperWindowAppId(id)
+      if !hyperAppIdMatches(appId, spec.aumid)
+        continue
+      matched += 1
+      wins%matched% := id
     }
     wins := matched
   }
@@ -266,7 +334,8 @@ hyperToggle(name)
     hyperNotice(hyperText("error.launch",app.title))
     return
   }
-  active := hyperTarget ? hyperTarget : WinExist("A")
+  ; Toggle according to the real foreground window, not the palette's saved target.
+  active := WinExist("A")
   belongs := false
   Loop, %wins%
     if (wins%A_Index% = active)
@@ -281,21 +350,15 @@ hyperToggle(name)
       if (state = -1 || !isValidWindow("ahk_id " . id))
         continue
       WinGet, pid, PID, ahk_id %id%
-      saved.windows.Push({id:id, pid:pid, state:state})
-      if (spec.toggle = "hide")
-        WinHide, ahk_id %id%
-      else
-        WinMinimize, ahk_id %id%
+      saved.windows.Push({id:id, pid:pid})
+      WinHide, ahk_id %id%
     }
     hyperGroups[name] := saved
   }
   else
   {
     id := wins1
-    if (spec.toggle = "hide")
-      WinShow, ahk_id %id%
-    else
-      WinRestore, ahk_id %id%
+    WinShow, ahk_id %id%
     WinActivate, ahk_id %id%
   }
 }
