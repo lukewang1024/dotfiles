@@ -39,6 +39,11 @@ def fix_ENOSPC(c):
 
 @task()
 def fix_locale(c):
+    locale_source = Path('/usr/share/i18n/locales/en_US')
+    utf8_charmap = Path('/usr/share/i18n/charmaps/UTF-8.gz')
+    if not locale_source.is_file() or not utf8_charmap.is_file():
+        c.command('sudo', 'apt', 'update')
+        c.command('sudo', 'apt', 'install', '-y', 'locales')
     c.command('sudo', 'localedef', '-i', 'en_US', '-f', 'UTF-8', 'en_US.UTF-8')
 
 
@@ -100,9 +105,10 @@ def linux_category(c, platform, tier):
     if tier == 'cli_core':
         c.task('install_linuxbrew')
         c.task('install_linux_brew_core_packages' if platform == 'debian' else 'install_nix_brew_runtimes')
-        sequence(c, 'core_env_setup', 'apply_linux_app_configs', 'fix_ENOSPC')
-        if platform == 'debian':
-            c.task('fix_locale')
+        sequence(c, 'core_env_setup')
+        if not c.wsl:
+            c.task('apply_linux_app_configs')
+        c.task('fix_ENOSPC')
     elif tier == 'cli_extra':
         if platform == 'debian':
             c.task('install_linux_brew_extra_packages')
@@ -368,7 +374,11 @@ for _platform in ('macos', 'debian', 'arch', 'windows'):
         def _register_group(platform, mode):
             @task(f'prepare_{platform}_env_{mode}')
             def category(c):
-                for tier in {'core': ('cli_core', 'gui_core'), 'cli': ('cli_core', 'cli_extra'), 'gui': ('gui_core', 'gui_extra')}[mode]:
+                tiers = {'core': ('cli_core', 'gui_core'), 'cli': ('cli_core', 'cli_extra'),
+                         'gui': ('gui_core', 'gui_extra')}[mode]
+                if c.wsl and mode == 'core':
+                    tiers = ('cli_core',)
+                for tier in tiers:
                     c.task(f'prepare_{platform}_env_{tier}')
                 if platform in ('macos', 'debian') or platform == 'arch' and mode != 'gui':
                     c.task('brew_cleanup')
@@ -379,7 +389,10 @@ for _platform in ('macos', 'debian', 'arch', 'windows'):
             if platform == 'arch':
                 c.task('config_pacman')
             if mode == 'all':
-                sequence(c, f'prepare_{platform}_env_cli', f'prepare_{platform}_env_gui')
+                if c.wsl:
+                    c.task(f'prepare_{platform}_env_cli')
+                else:
+                    sequence(c, f'prepare_{platform}_env_cli', f'prepare_{platform}_env_gui')
             elif mode in ('core', 'cli', 'gui'):
                 c.task(f'prepare_{platform}_env_{mode}')
             elif mode == 'game':

@@ -17,8 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'bootstrap'))
 sys.dont_write_bytecode = True
 from dotfiles.cli import PLATFORMS, select_tasks, main
-from dotfiles.engine import Context, Failure, Reporter, detect_platform
+from dotfiles.engine import Context, Failure, Reporter, detect_platform, detect_wsl
 from dotfiles.tasks import TASKS, PACKAGES, LINKS, install, language_packages, platform_packages
+from dotfiles import platforms as bootstrap_platforms
 
 
 class BootstrapTests(unittest.TestCase):
@@ -34,10 +35,62 @@ class BootstrapTests(unittest.TestCase):
                         APPDATA=str(self.home / 'roaming'), LOCALAPPDATA=str(self.home / 'local'))
         self.env.pop('LANG', None)
 
-    def context(self, platform='debian', dry=True, reporter=None):
-        c = Context(ROOT, platform, home=self.home, env=self.env, dry_run=dry, reporter=reporter)
+    def context(self, platform='debian', dry=True, reporter=None, wsl=False):
+        c = Context(ROOT, platform, home=self.home, env=self.env, dry_run=dry, reporter=reporter, wsl=wsl)
         c.tasks = dict(TASKS)
         return c
+
+    def test_wsl_detection_uses_markers_and_kernel_release(self):
+        self.assertTrue(detect_wsl({'WSL_INTEROP': '/run/WSL/1_interop'}, system='linux'))
+        self.assertTrue(detect_wsl({}, release='5.15.167.4-microsoft-standard-WSL2', system='linux'))
+        self.assertFalse(detect_wsl({}, release='6.12.3-generic', system='linux'))
+        self.assertFalse(detect_wsl({'WSL_DISTRO_NAME': 'Debian'}, system='win32'))
+
+    def test_wsl_core_and_all_default_to_cli_tiers_with_explicit_gui_available(self):
+        for platform in ('debian', 'arch'):
+            with self.subTest(platform=platform):
+                prefix = [('config_pacman', [])] if platform == 'arch' else []
+                self.assertEqual(select_tasks(platform, 'core', [], wsl=True), prefix + [
+                    (f'prepare_{platform}_env_cli_core', []), ('brew_cleanup', [])])
+                self.assertEqual(select_tasks(platform, 'all', [], wsl=True), prefix + [
+                    (f'prepare_{platform}_env_cli_core', []), (f'prepare_{platform}_env_cli_extra', []),
+                    ('brew_cleanup', [])])
+                self.assertEqual(select_tasks(platform, 'gui', [], wsl=True), prefix + [
+                    (f'prepare_{platform}_env_gui_core', []), (f'prepare_{platform}_env_gui_extra', []),
+                    ('brew_cleanup', [])])
+
+    def test_wsl_core_dry_run_omits_desktop_packages_and_config_links(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(['--dry-run', '--json', '--platform', 'debian', '--wsl', 'core']), 0)
+        actions = json.loads(output.getvalue())['actions']
+        tasks = [event['name'] for event in actions if event['kind'] == 'task']
+        commands = [event['argv'] for event in actions if event['kind'] == 'command']
+        self.assertNotIn('prepare_debian_env_gui_core', tasks)
+        self.assertNotIn('apply_linux_app_configs', tasks)
+        self.assertNotIn('apply_nix_app_configs', tasks)
+        flattened = [arg for argv in commands for arg in argv]
+        for package in ('firefox-esr', 'i3-wm', 'flameshot', 'fcitx-rime'):
+            self.assertNotIn(package, flattened)
+
+    def test_no_wsl_dry_run_restores_normal_linux_core_tiers(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(['--dry-run', '--json', '--platform', 'debian', '--no-wsl', 'core']), 0)
+        actions = json.loads(output.getvalue())['actions']
+        tasks = [event['name'] for event in actions if event['kind'] == 'task']
+        self.assertIn('prepare_debian_env_gui_core', tasks)
+        self.assertIn('apply_linux_app_configs', tasks)
+
+    def test_wsl_linux_core_skips_desktop_config_task_but_keeps_cli_tasks(self):
+        c = self.context('debian', wsl=True)
+        calls = []
+        c.task = lambda name, *args: calls.append(name)
+        with patch('dotfiles.platforms.install'):
+            bootstrap_platforms.linux_category(c, 'debian', 'cli_core')
+        self.assertIn('core_env_setup', calls)
+        self.assertIn('fix_ENOSPC', calls)
+        self.assertNotIn('apply_linux_app_configs', calls)
 
     def test_all_platform_core_all_basic_sync_plans_have_no_effects(self):
         before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob('*'))
@@ -151,10 +204,45 @@ class BootstrapTests(unittest.TestCase):
                     c.task(name, *arguments)
                 commands = [e['argv'] for e in c.events if e['kind'] == 'command']
                 root = c.data / 'tmux/plugins/tmux-agent-workbench'
-                self.assertIn(['git', 'clone', '--depth', '1',
+                self.assertIn(['git', 'clone', '--depth', '1', '--branch', 'main',
                                'https://github.com/lukewang1024/tmux-agent-workbench.git', str(root)], commands)
                 self.assertIn([str(root / 'install'), str(c.bin)], commands)
                 self.assertIn([str(c.bin / 'tmux-agent-workbench'), '--version'], commands)
+
+    def test_sync_repo_migrates_checkout_to_explicit_branch_and_keeps_old_branch(self):
+        remote = self.home / 'workbench.git'
+        source = self.home / 'source'
+        checkout = self.home / 'data/workbench'
+
+        def git(*args):
+            return subprocess.run(['git', *map(str, args)], check=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True)
+
+        git('init', '--bare', remote)
+        git('init', source)
+        git('-C', source, 'branch', '-M', 'master')
+        git('-C', source, 'config', 'user.name', 'Bootstrap Test')
+        git('-C', source, 'config', 'user.email', 'bootstrap-test@example.invalid')
+        (source / 'version.txt').write_text('old\n', encoding='utf-8')
+        git('-C', source, 'add', 'version.txt')
+        git('-C', source, 'commit', '-m', 'initial')
+        git('-C', source, 'remote', 'add', 'origin', remote)
+        git('-C', source, 'push', 'origin', 'master')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/master')
+        git('clone', remote, checkout)
+
+        git('-C', source, 'branch', '-m', 'main')
+        (source / 'version.txt').write_text('updated\n', encoding='utf-8')
+        git('-C', source, 'commit', '-am', 'update')
+        git('-C', source, 'push', 'origin', 'main')
+        git('--git-dir', remote, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+        git('-C', source, 'push', 'origin', '--delete', 'master')
+
+        self.context(dry=False).sync_repo(checkout, str(remote), branch='main')
+
+        self.assertEqual(git('-C', checkout, 'branch', '--show-current').stdout.strip(), 'main')
+        self.assertEqual((checkout / 'version.txt').read_text(encoding='utf-8'), 'updated\n')
+        self.assertEqual(git('-C', checkout, 'branch', '--list', 'master').stdout.strip(), 'master')
 
     def test_agent_team_default_checkout_uses_xdg(self):
         c = self.context('ish')
@@ -587,6 +675,29 @@ class BootstrapTests(unittest.TestCase):
                                     for argv in commands))
                 self.assertTrue(any('@deepseek-ai/dsh@0.3.0-rc.4' in argv and '--ignore-scripts' in argv
                                     for argv in commands))
+
+    def test_opencode_uses_the_matching_linux_libc_artifact(self):
+        for libc, suffix in (('glibc', ''), ('musl', '-musl')):
+            with self.subTest(libc=libc):
+                c = self.context('debian')
+                with patch('dotfiles.tasks.platform.machine', return_value='x86_64'), \
+                     patch('dotfiles.tasks.platform.libc_ver', return_value=(libc, '1.2.3')):
+                    c.task('install_opencode')
+                downloads = [event['url'] for event in c.events if event['kind'] == 'download']
+                self.assertEqual(downloads, [
+                    'https://opencode.ai/update/api/latest/cli/opencode/'
+                    f'opencode-linux-x64-baseline{suffix}.tar.gz'
+                ])
+
+    def test_download_identifies_the_bootstrap_client(self):
+        c = self.context(dry=False)
+        response = io.BytesIO(b'payload')
+        with patch('dotfiles.engine.urlopen', return_value=response) as open_url:
+            target = c.cache / 'downloaded-file'
+            c.download('https://example.invalid/downloaded-file', target)
+        request = open_url.call_args.args[0]
+        self.assertEqual(request.get_header('User-agent'), 'dotfiles-bootstrap/1.0')
+        self.assertEqual(target.read_bytes(), b'payload')
 
     def test_windows_agent_installers_use_native_commands(self):
         c = self.context('windows')
