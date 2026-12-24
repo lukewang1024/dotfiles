@@ -14,8 +14,8 @@ from .tasks import task
 def pwa_tunnel_setup(c, *arguments):
     if c.platform not in ('macos', 'debian', 'arch', 'chromeos', 'termux'):
         raise Failure('pwa-tunnel requires macOS, Linux or Termux')
-    c.command(sys.executable, c.repo / 'util/shell/pwa-tunnel.py', 'install', *arguments, interactive=True)
     c.link(c.repo / 'util/shell/pwa-tunnel', c.bin / 'pwa-tunnel')
+    c.command(sys.executable, c.repo / 'util/shell/pwa-tunnel.py', 'install', *arguments, interactive=True)
 
 
 @task('kerberos')
