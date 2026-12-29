@@ -92,6 +92,19 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('fix_ENOSPC', calls)
         self.assertNotIn('apply_linux_app_configs', calls)
 
+    def test_magpie_setup_plans_without_secrets_or_real_effects(self):
+        for platform in ('macos', 'debian', 'arch'):
+            with self.subTest(platform=platform):
+                c = self.context(platform)
+                c.task('setup_magpie')
+                commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+                self.assertIn(['magpie', 'daemon', 'install'], commands)
+                self.assertIn(['magpie', 'healthcheck'], commands)
+                self.assertFalse(any('provider' in argv or 'codex' in argv for argv in commands))
+        c = self.context('windows')
+        c.task('setup_magpie')
+        self.assertFalse(any(e['kind'] == 'command' for e in c.events))
+
     def test_all_platform_core_all_basic_sync_plans_have_no_effects(self):
         before = sorted(str(p.relative_to(self.home)) for p in self.home.rglob('*'))
         with patch('subprocess.Popen', side_effect=AssertionError('dry run spawned a command')), \

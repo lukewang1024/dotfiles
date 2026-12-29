@@ -242,6 +242,21 @@ python -B bootstrap/main.py core
 .\init.ps1 --dry-run --json --platform windows core
 ```
 
+### Optional Magpie gateway
+
+On macOS, Debian, or Arch with a user service manager, preview the setup
+before installing the local model gateway.
+
+```sh
+./init --dry-run --json run pkg setup_magpie
+./init run pkg setup_magpie
+```
+
+This task installs Magpie if it is missing from `PATH`, sets up its user
+service if needed, and checks the gateway's health. It preserves existing
+service configuration. Configure providers and routing separately on each
+machine. The default `core` setup skips this task.
+
 ## Interactive SSH device commands
 
 ```sh

@@ -683,6 +683,27 @@ def install_agent_cli_tools(c):
 
 
 @task()
+def setup_magpie(c):
+    """Install the local gateway without changing provider or agent settings."""
+    if c.platform not in ('macos', 'debian', 'arch'):
+        raise Skip('Magpie daemon setup is currently supported on macOS and systemd Linux')
+    if c.dry_run or not c.exists('magpie'):
+        c.installer('https://usemagpie.ai/install.sh', 'sh', '--tui',
+                    env={'MAGPIE_BIN_DIR': str(c.bin)})
+    c.command('magpie', '--version')
+    if c.platform == 'macos':
+        unit = c.home / 'Library/LaunchAgents/com.yetone.magpie.serve.plist'
+    else:
+        unit = c.config / 'systemd/user/magpie.service'
+    if c.dry_run or not (unit.exists() or unit.is_symlink()):
+        c.command('magpie', 'daemon', 'install')
+    elif c.command('magpie', 'healthcheck', check=False):
+        c.command('magpie', 'daemon', 'start')
+    c.command('magpie', 'healthcheck')
+    c.note('Configure each machine\'s provider credentials separately; existing groups and Codex settings are unchanged.')
+
+
+@task()
 def install_agy(c):
     if c.platform in ('ish', 'cygwin'):
         raise Skip('Antigravity CLI requires a supported 64-bit native platform')
