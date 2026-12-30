@@ -259,7 +259,8 @@
         "squirrel",                       // Rime input method engine
         "sublime-merge",                  // Git client
         "sublime-text",                   // Text editor for code, markup and prose
-        "visual-studio-code"              // Open-source code editor
+        "visual-studio-code",             // Open-source code editor
+        "winc"                            // Lightweight desktop editor
       ]
     ]
   },
@@ -1065,6 +1066,7 @@
         "tumbler",                      // D-Bus service for applications to request thumbnails
         "udiskie",                      // Removable disk automounter using udisks
         "vala-panel-appmenu-xfce-git",  // Application menu plugin for vala-panel
+        "winc",                         // Lightweight desktop editor
         "wqy-zenhei",                   // Chinese outline font
         "xautomation",                  // Control X from the command line for scripts, and do "visual scraping"
         "xbindkeys",                    // Associates a combination of keys or mouse buttons with a shell command
@@ -1319,6 +1321,7 @@
     ],
     "wingetPkgs": [
       [
+        "DEEIX-AI.Winc",                       // Lightweight desktop editor
         "Rime.Weasel",                         // Chinese input method engine for Windows
         "srwi.EverythingToolbar.Launcher"      // Everything search integration for Windows taskbar
       ]

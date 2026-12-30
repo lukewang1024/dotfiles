@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import platform as host_platform
 from pathlib import Path
 import re
 import sys
@@ -87,6 +88,39 @@ def debian_add_PPAs(c, *ppas):
         c.command('sudo', 'add-apt-repository', '-y', ppa)
 
 
+WINC_VERSION = '0.4.0'
+WINC_DEBS = {
+    'amd64': ('x64', 'b41f2f9d15b7cf090285f8a7755f0ee30917716e0a0eb7cd38a6a937068a4834'),
+    'arm64': ('arm64', 'a47736f88c5cccdde5e934e643a658629de4a58f3d2072622b2f2c04d23d7f64'),
+}
+
+
+@task()
+def install_debian_winc(c):
+    if c.platform != 'debian':
+        raise Skip('Winc deb packages require Debian or Ubuntu')
+    arch = c.command('dpkg', '--print-architecture', capture=True).strip()
+    if c.dry_run:
+        arch = 'arm64' if host_platform.machine().lower() in ('aarch64', 'arm64') else 'amd64'
+    if arch not in WINC_DEBS:
+        raise Skip(f'No Winc deb for {arch}')
+    installed = c.command('dpkg-query', '-W', '-f=${Status} ${Version}', 'winc',
+                          capture=True, check=False).strip()
+    if ' ok installed ' in installed and c.command(
+            'dpkg', '--compare-versions', installed.split()[-1], 'ge', WINC_VERSION, check=False) == 0:
+        raise Skip('Keeping the installed Winc version')
+    cpu, digest = WINC_DEBS[arch]
+    name = f'Winc-{WINC_VERSION}-linux-{cpu}.deb'
+    deb = c.cache / 'dotfiles' / name
+    if c.dry_run or not _sha256_matches(deb, digest):
+        c.download(f'https://github.com/DEEIX-AI/Winc/releases/download/v{WINC_VERSION}/{name}', deb)
+        if not c.dry_run and not _sha256_matches(deb, digest):
+            raise Failure('Winc package checksum mismatch')
+    if c.command('dpkg-deb', '--info', deb, check=False):
+        raise Skip('Cannot read the Winc package. Use a dpkg build with zstd support.')
+    c.command('sudo', 'apt', 'install', '-y', deb)
+
+
 def linux_category(c, platform, tier):
     group = platform + '/prepare_' + platform + '_env_' + tier
     if platform == 'debian' and tier == 'gui_extra':
@@ -97,7 +131,13 @@ def linux_category(c, platform, tier):
         c.write('/etc/apt/sources.list.d/sublime-text.sources',
                 'Types: deb\nURIs: https://download.sublimetext.com/\nSuites: apt/stable/\nSigned-By: /etc/apt/keyrings/sublimehq-pub.asc\n',
                 mode=0o644, privileged=True)
-    install(c, 'apt' if platform == 'debian' else 'pacman', packages(group))
+    selected = packages(group)
+    if platform == 'arch' and tier == 'gui_core' and c.command('pacman', '-Si', 'winc', check=False):
+        c.note('Skipping Winc because it is unavailable in the configured pacman repositories.')
+        selected = [name for name in selected if name != 'winc']
+    install(c, 'apt' if platform == 'debian' else 'pacman', selected)
+    if platform == 'debian' and tier == 'gui_core':
+        c.task('install_debian_winc')
     if platform == 'arch':
         if tier.startswith('cli'):
             c.command('yay', '--save', '--nocleanmenu', '--nodiffmenu', '--noupgrademenu', '--noremovemake')

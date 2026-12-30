@@ -491,6 +491,43 @@ class BootstrapTests(unittest.TestCase):
                              for entries in LINKS.values() for source, target in entries))
         self.assertNotIn('conda-zsh-completion', (ROOT / 'config/zsh/zinit.zshrc').read_text(encoding='utf-8'))
 
+    def test_winc_gui_packages(self):
+        for system, manager, package in [('macos', 'brew', 'winc'), ('arch', 'pacman', 'winc'),
+                                         ('windows', 'winget', 'DEEIX-AI.Winc')]:
+            with self.subTest(system=system):
+                c = self.context(system)
+                c.task(f'prepare_{system}_env_gui_core')
+                commands = [e['argv'] for e in c.events if e['kind'] == 'command']
+                matches = [a for a in commands if manager in a and package in a and '-Si' not in a]
+                self.assertEqual(len(matches), 1)
+
+    def test_winc_deb_checks_download_and_reuses_cache(self):
+        for arch, cpu in [('amd64', 'x64'), ('arm64', 'arm64')]:
+            c = self.context(dry=False)
+            with patch.object(c, 'command', side_effect=[arch, '', 0, 0]) as run, \
+                    patch.object(c, 'download') as download, \
+                    patch.object(bootstrap_platforms, '_sha256_matches', side_effect=[False, True]):
+                c.task('install_debian_winc')
+                url, deb = download.call_args.args
+                self.assertTrue(url.endswith(f'-linux-{cpu}.deb'))
+                run.assert_called_with('sudo', 'apt', 'install', '-y', deb)
+            with patch.object(c, 'command', side_effect=[arch, '', 0, 0]), \
+                    patch.object(c, 'download') as download, \
+                    patch.object(bootstrap_platforms, '_sha256_matches', return_value=True):
+                c.task('install_debian_winc')
+                download.assert_not_called()
+
+    def test_winc_deb_skips_and_integrity_failure(self):
+        for answers in (['i386'], ['amd64', 'install ok installed 1.0', 0], ['amd64', '', 1]):
+            c = self.context(dry=False)
+            with patch.object(c, 'command', side_effect=answers), patch.object(c, 'download') as download, \
+                    patch.object(bootstrap_platforms, '_sha256_matches', return_value=True):
+                c.task('install_debian_winc')
+                download.assert_not_called()
+        with patch.object(c, 'command', side_effect=['amd64', '']), patch.object(c, 'download'), \
+                self.assertRaisesRegex(Failure, 'checksum'):
+            c.task('install_debian_winc')
+
     def test_disabled_homebrew_casks_are_absent_from_macos_inventory(self):
         groups = ('macos/prepare_macos_env_gui_core', 'macos/prepare_macos_env_gui_extra',
                   'macos/setup_macos_gaming')

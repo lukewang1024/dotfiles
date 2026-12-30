@@ -106,6 +106,17 @@ inspection of the current environment, not a promise of successful provisioning.
 - XDG migration is implemented in Python. `util/dotfiles/migrate-xdg` is only a
   compatibility launcher. Interrupted migrations retain the compatibility link.
 
+## Winc desktop editor
+
+The GUI core tier installs [Winc](https://github.com/DEEIX-AI/Winc) through
+Homebrew Cask on macOS, WinGet on Windows and pacman where available on Arch.
+Debian and Ubuntu use the official amd64 or arm64 release, cached under
+`$XDG_CACHE_HOME/dotfiles` and verified against its pinned SHA-256 before
+installation. Update `WINC_VERSION` and both `WINC_DEBS` digests together.
+Older dpkg builds without zstd support skip Winc. To retry just this step,
+run `./init run debian install_debian_winc`. CLI-only installs keep their
+existing editors and no file associations are changed by the bootstrap.
+
 ## WSL behavior
 
 WSL keeps its Linux distribution identity for package selection: Debian uses

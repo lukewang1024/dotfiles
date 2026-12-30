@@ -644,7 +644,8 @@
           "squirrel",
           "sublime-merge",
           "sublime-text",
-          "visual-studio-code"
+          "visual-studio-code",
+          "winc"
         ]
       ]
     },
@@ -1833,6 +1834,7 @@
           "tumbler",
           "udiskie",
           "vala-panel-appmenu-xfce-git",
+          "winc",
           "wqy-zenhei",
           "xautomation",
           "xbindkeys",
@@ -2378,6 +2380,7 @@
       ],
       "wingetPkgs": [
         [
+          "DEEIX-AI.Winc",
           "Rime.Weasel",
           "srwi.EverythingToolbar.Launcher"
         ]
