@@ -582,7 +582,7 @@ linux_daemon_start() {
   return 1
 }
 
-# ---- systemd --user path (preferred): service(oneshot renew) + timer(boot + periodic) ----
+# ---- systemd --user path (preferred): service(oneshot renew) + timer(activation + periodic) ----
 
 linux_systemd_write_units() {
   interval="$(load_interval)"
@@ -601,14 +601,15 @@ Type=oneshot
 ExecStart=$SELF renew
 Environment=PATH=$sysd_path
 UNIT
+  # User managers can start long after boot. Anchor the first renewal to timer activation.
   cat > "$SYSTEMD_USER_DIR/$SYSTEMD_UNIT.timer" <<UNIT
 [Unit]
-Description=kinit auto-login timer (boot + every $((interval/3600))h)
+Description=kinit auto-login timer (timer start + every $((interval/3600))h)
 
 [Timer]
-OnBootSec=1min
+OnActiveSec=5s
+AccuracySec=1s
 OnUnitActiveSec=${interval}
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -634,14 +635,14 @@ linux_systemd_install() {
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     return 1
   fi
-  if ! systemctl --user enable --now "$SYSTEMD_UNIT.timer" >/dev/null 2>&1; then
+  if ! systemctl --user enable "$SYSTEMD_UNIT.timer" >/dev/null 2>&1 ||
+     ! systemctl --user restart "$SYSTEMD_UNIT.timer" >/dev/null 2>&1; then
     echo "systemctl --user enable failed, falling back to nohup" >&2
     rm -f "$SYSTEMD_USER_DIR/$SYSTEMD_UNIT.timer" "$SYSTEMD_USER_DIR/$SYSTEMD_UNIT.service"
     systemctl --user daemon-reload >/dev/null 2>&1 || true
     return 1
   fi
-  systemctl --user start "$SYSTEMD_UNIT.service" >/dev/null 2>&1 || true  # renew once immediately
-  echo "✓ Installed systemd --user timer: $SYSTEMD_UNIT.timer (boot + every $(( $(load_interval)/3600 ))h, linger=yes survives logout)"
+  echo "✓ Installed systemd --user timer: $SYSTEMD_UNIT.timer (timer start + every $(( $(load_interval)/3600 ))h, linger=yes survives logout)"
   echo "  status: $(basename "$SELF") status  ·  log: journalctl --user -u $SYSTEMD_UNIT.service"
 }
 
